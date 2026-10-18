@@ -1,0 +1,16 @@
+__pycache__/
+.build/
+.dist/
+_internal/
+*.log
+*.exe
+*.zip
+.release/
+.venv/
+work/
+check-settings.json
+settings.json
+error.log
+PRODUCT.md
+VERIFICATION.md
+.impeccable/
