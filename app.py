@@ -24,48 +24,63 @@ from PyQt6.QtWidgets import (QApplication, QWidget, QFrame, QLabel, QPushButton,
 
 from core import Store, FocusTimer, find_localsend, handoff
 from sensors import SensorWorker
+from island_widgets import ActivityDial, BatteryGlyph, SingleLine, album_cover, symbol, symbol_tile
 import native
 
 ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
-ACCENTS = ("#55e6a5", "#ff819b", "#ffd166", "#80c7ff", "#c3abff")
-PAGE_HEIGHTS = (460, 362, 338, 400, 416)
+ACCENTS = ("#55e78f", "#ff789a", "#ffad43", "#6ab8ff", "#c6a2ff")
+ACTIVITIES = (("activity", "Sandzh Island"), ("wave", "Now Playing"), ("timer", "Focus"),
+              ("share", "File Transfer"), ("tasks", "Reminders"))
+PAGE_HEIGHTS = (460, 340, 336, 390, 360)
 STYLE = """
-QWidget { color: #f5f5f5; font-family: 'Garet', 'Segoe UI'; font-size: 13px; font-style: normal; }
-QFrame#shell { background: rgba(9,11,14,218); border: 1px solid rgba(225,244,255,28); border-radius: 32px; }
+QWidget { color: #f5f5f5; font-family: 'BODY_FONT'; font-size: 14px; font-style: normal; }
+QFrame#shell { background: #050506; border: 0; border-radius: 38px; }
 QLabel { background: transparent; border: none; }
-QLabel#muted { color: #c3c9d2; font-size: 12px; }
-QLabel#heading { font-size: 24px; font-weight: 850; }
-QLabel#timer { font-size: 56px; font-weight: 850; }
-QLabel#reading { font-size: 30px; font-weight: 300; }
-QLabel#time { font-size: 32px; font-weight: 300; }
+QLabel#muted { color: #b3b3bb; font-size: 13px; }
+QLabel#heading { font-family: 'DISPLAY_FONT'; font-size: 23px; font-weight: 600; }
+QLabel#timer { font-family: 'DISPLAY_FONT'; font-size: 39px; font-weight: 400; color: #ffad43; }
+QLabel#metric { font-family: 'DISPLAY_FONT'; font-size: 24px; font-weight: 400; }
+QLabel#caption { font-size: 12px; color: #c5c5cb; }
+QLabel#activityTitle { font-size: 15px; font-weight: 500; }
+QLabel#compactValue { font-size: 14px; color: #eaeaec; }
+QFrame#inset { background: rgba(112,112,124,36); border-radius: 18px; }
+QLabel#reading { font-family: 'DISPLAY_FONT'; font-size: 30px; font-weight: 400; }
+QLabel#time { font-family: 'DISPLAY_FONT'; font-size: 42px; font-weight: 400; }
 QPushButton { background: rgba(255,255,255,18); border: 1px solid transparent; border-radius: 18px; padding: 7px 12px; min-height: 20px; }
 QPushButton:hover { background: #34373e; }
 QPushButton:pressed { background: #40444b; }
 QPushButton:focus { border: 1px solid #9be5bf; }
 QPushButton:disabled { color: #70747c; background: #1c1e22; }
-QPushButton#primary { background: #55e6a5; color: #0c1411; font-weight: 850; }
+QPushButton#primary { background: #55e6a5; color: #0c1411; font-weight: 600; }
 QPushButton#primary:hover { background: #a1f1cd; }
-QPushButton#transport { background: transparent; border-radius: 26px; padding: 0; }
+QPushButton#transport { background: transparent; border: none; border-radius: 28px; padding: 0; min-height: 56px; max-height: 56px; }
 QPushButton#transport:hover { background: rgba(255,255,255,26); }
-QPushButton#play { background: #ff819b; border: none; border-radius: 28px; padding: 0; }
-QPushButton#play:hover { background: #ffa6b8; }
-QPushButton#icon { padding: 0; border-radius: 14px; background: transparent; min-height: 0; }
+QPushButton#play { background: #f5f5f7; border: 0; border-radius: 28px; padding: 0; min-height: 56px; max-height: 56px; }
+QPushButton#play:hover { background: #dedee4; }
+QPushButton#play:focus { background: #ffc7d5; }
+QPushButton#transport:focus { background: #37373c; }
+QPushButton#icon { padding: 0; border-radius: 14px; background: rgba(128,128,138,46); min-height: 0; }
 QPushButton#icon:hover { background: #2c2f34; }
 QTabWidget::pane { border: 0; background: transparent; }
-QTabBar::tab { color: #aab2be; background: transparent; padding: 12px 14px; border-bottom: 2px solid transparent; }
+QTabWidget::tab-bar { alignment: center; }
+QTabBar::tab { color: #aab2be; background: transparent; min-width: 64px; padding: 12px 6px; }
 QTabBar::tab:selected { color: #0c1016; border-bottom: 2px solid transparent; }
 QTabBar::tab:hover { color: #f5f5f5; }
-QProgressBar { border: 0; border-radius: 2px; background: transparent; max-height: 12px; }
+QProgressBar { border: 0; background: transparent; }
 QProgressBar::chunk { background: #9be5bf; border-radius: 2px; }
-QSlider::groove:horizontal { height: 4px; background: #30333a; border-radius: 2px; }
-QSlider::sub-page:horizontal { background: #9be5bf; border-radius: 2px; }
+QProgressBar#timeline { background: #303034; border-radius: 2px; }
+QProgressBar#timeline::chunk { background: #f3f3f6; border-radius: 2px; }
+QSlider::groove:horizontal { height: 6px; background: #303034; border-radius: 3px; }
+QSlider::sub-page:horizontal { background: #ececf0; border-radius: 3px; }
 QSlider::handle:horizontal { background: #f5f5f5; width: 12px; margin: -4px 0; border-radius: 6px; }
 QLineEdit, QComboBox { background: rgba(255,255,255,14); border: 1px solid #343a44; border-radius: 12px; padding: 8px; }
 QLineEdit:focus, QComboBox:focus { border: 1px solid #9be5bf; }
 QLineEdit { selection-background-color: #9be5bf; selection-color: #101113; }
 QComboBox QAbstractItemView { background: #202226; selection-background-color: #3a4b42; }
 QListWidget { background: transparent; border: none; outline: none; }
-QListWidget::item { padding: 7px 3px; border-radius: 5px; }
+QListWidget::item { padding: 6px; border-radius: 9px; }
+QListWidget::indicator { width: 16px; height: 16px; border: 1px solid #888891; border-radius: 8px; }
+QListWidget::indicator:checked { background: #c6a2ff; border: 3px solid #352847; }
 QListWidget::item:selected { background: #30383a; }
 QScrollBar:vertical { background: #191b1f; width: 7px; }
 QScrollBar::handle:vertical { background: #555962; border-radius: 3px; min-height: 20px; }
@@ -73,8 +88,29 @@ QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
 QMenu { background: #202226; border: 1px solid #44474e; padding: 6px; }
 QMenu::item { padding: 7px 22px; }
 QMenu::item:selected { background: #363c40; }
-QToolTip { font-family: 'Garet', 'Segoe UI'; font-size: 11px; font-weight: 300; color: #f5f5f5; background: #202226; border: 1px solid #41454e; border-radius: 6px; padding: 5px 8px; }
+QToolTip { font-family: 'BODY_FONT'; font-size: 11px; font-weight: 400; color: #f5f5f5; background: #202226; border: 1px solid #41454e; border-radius: 6px; padding: 5px 8px; }
 """
+
+
+@lru_cache(maxsize=1)
+def interface_fonts():
+    families = set(QFontDatabase.families())
+    # Per-user fonts can exist on disk without appearing in Qt's Windows catalog.
+    folder = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.GenericDataLocation))
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        folder = Path(local)
+    folder = folder / "Microsoft/Windows/Fonts"
+    if "SF Pro Text" not in families or "SF Pro Display" not in families:
+        for file in folder.glob("SF*"):
+            name = file.stem.lower().replace(" ", "").replace("-", "")
+            if name.startswith(("sfprotext", "sfprodisplay")) and "italic" not in name and file.suffix.lower() in (".ttf", ".otf"):
+                families.update(QFontDatabase.applicationFontFamilies(QFontDatabase.addApplicationFont(str(file))))
+    def first(installed):
+        return next((font for font in installed if font in families), "Segoe UI")
+    body = first(("SF Pro Text", "SF Pro Display", "Inter"))
+    display = first(("SF Pro Display", "SF Pro Text", "Inter"))
+    return body, display
 
 
 @lru_cache(maxsize=20)
@@ -86,15 +122,23 @@ def icon(name, color="#f5f5f5"):
     p.setPen(QPen(QColor(color), 2.1, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
                   Qt.PenJoinStyle.RoundJoin))
     if name in ("play", "next", "prev"):
-        path = QPainterPath()
-        path.moveTo(12, 8); path.lineTo(23, 16); path.lineTo(12, 24); path.closeSubpath()
         if name == "prev":
             p.translate(32, 0); p.scale(-1, 1)
-        p.fillPath(path, QColor(color))
-        if name != "play":
-            p.drawLine(25, 8, 25, 24)
+        for start in ((10,) if name == "play" else (4, 15)):
+            path = QPainterPath()
+            path.moveTo(start, 8)
+            path.quadTo(start, 7, start + 1, 7.5)
+            path.lineTo(start + 13, 15)
+            path.quadTo(start + 14.5, 16, start + 13, 17)
+            path.lineTo(start + 1, 24.5)
+            path.quadTo(start, 25, start, 24)
+            path.closeSubpath()
+            p.fillPath(path, QColor(color))
     elif name == "pause":
-        p.drawLine(12, 9, 12, 23); p.drawLine(21, 9, 21, 23)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(color))
+        for x in (8, 18):
+            p.drawRoundedRect(x, 7, 6, 18, 1.5, 1.5)
     elif name == "more":
         for x in (9, 16, 23):
             p.drawEllipse(x - 1, 15, 2, 2)
@@ -220,41 +264,6 @@ class MotionTabs(QTabBar):
             p.drawRoundedRect(self._indicator.adjusted(2, 2, -2, -2), radius - 2, radius - 2)
 
 
-class SmoothBar(QProgressBar):
-    def __init__(self):
-        super().__init__()
-        self.motion = QPropertyAnimation(self, b"value", self)
-        self.motion.setDuration(180 if native.animations_enabled() else 0)
-        self.motion.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self.accent = ACCENTS[0]
-        self.setFixedHeight(10)
-
-    def paintEvent(self, event):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setPen(Qt.PenStyle.NoPen)
-        segments = 24
-        gap = 3
-        width = (self.width() - gap * (segments - 1)) / segments
-        progress = max(0, self.value()) / max(1, self.maximum()) * segments
-        for index in range(segments):
-            color = QColor(self.accent if index < progress else "#343a44")
-            p.setBrush(color)
-            p.drawRoundedRect(QRect(round(index * (width + gap)), 1, max(2, round(width)), self.height() - 2), 2, 2)
-
-    def setValue(self, value):
-        value = int(value)
-        if value == self.value():
-            return
-        self.motion.stop()
-        if not self.isVisible():
-            super().setValue(value)
-            return
-        self.motion.setStartValue(self.value())
-        self.motion.setEndValue(value)
-        self.motion.start()
-
-
 class Island(QWidget):
     def __init__(self, store=None, smoke=False):
         super().__init__()
@@ -275,7 +284,8 @@ class Island(QWidget):
         self.toast_until = 0
         self.last_power = None
         self.last_volume = None
-        self.last_dot_active = None
+        self.header_symbol = None
+        self.toast_text = ""
         self.last_stats = 0
         self.cpu_temperature = None
         self.gpu_data = {}
@@ -287,7 +297,10 @@ class Island(QWidget):
         self.setAcceptDrops(True)
         self.setMinimumSize(80, 8)
         self.resize(286, 48)
-        self.setStyleSheet(STYLE)
+        body, display = interface_fonts()
+        QApplication.instance().setFont(QFont(body, 10))
+        self.theme = STYLE.replace("BODY_FONT", body).replace("DISPLAY_FONT", display)
+        self.setStyleSheet(self.theme)
         # The top-level surface owns its geometry. A top-level Qt layout would
         # propagate wrapped tab-page height hints into HWND minimum tracking.
         self.shell = QFrame(self)
@@ -302,12 +315,12 @@ class Island(QWidget):
         row = QHBoxLayout(self.header)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(10)
-        self.dot = label("●")
-        self.dot.setStyleSheet("color: #9be5bf; font-size: 13px;")
-        self.summary = label("Sandzh Island")
-        self.summary.setMinimumWidth(0)
+        self.dot = label()
+        self.dot.setFixedSize(26, 26)
+        self.dot.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.summary = SingleLine("Sandzh Island", "activityTitle")
         self.summary.setToolTip("Hover to open · click to pin")
-        self.clock_label = label("", "muted")
+        self.clock_label = label("", "compactValue")
         row.addWidget(self.dot)
         row.addWidget(self.summary, 1)
         row.addWidget(self.clock_label)
@@ -430,7 +443,7 @@ class Island(QWidget):
 
     def build_overview(self):
         layout = self.page("Overview")
-        layout.setSpacing(12)
+        layout.setSpacing(6)
         layout.setContentsMargins(0, 6, 0, 2)
         top = QHBoxLayout()
         time_group = QVBoxLayout()
@@ -439,41 +452,43 @@ class Island(QWidget):
         self.date_label = label("", "muted")
         time_group.addWidget(self.desktop_clock)
         time_group.addWidget(self.date_label)
-        self.battery_label = label("", "muted")
+        power = QGridLayout()
+        power.setHorizontalSpacing(6)
+        power.setVerticalSpacing(0)
+        self.battery_glyph = BatteryGlyph()
+        self.battery_label = label()
         self.battery_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.power_source = label("", "muted")
+        self.power_source.setAlignment(Qt.AlignmentFlag.AlignRight)
+        power.addWidget(self.battery_glyph, 0, 0, Qt.AlignmentFlag.AlignVCenter)
+        power.addWidget(self.battery_label, 0, 1)
+        power.addWidget(self.power_source, 1, 0, 1, 2)
         top.addLayout(time_group, 1)
-        top.addWidget(self.battery_label)
+        top.addLayout(power)
         layout.addLayout(top)
         self.metrics = {}
         metrics_row = QHBoxLayout()
-        metrics_row.setSpacing(16)
-        for name, accent in zip(("CPU", "GPU", "RAM"), ("#55e6a5", "#80c7ff", "#c3abff")):
-            column = QVBoxLayout()
-            column.setSpacing(5)
-            value = label("—", "reading")
-            value.setStyleSheet(f"QLabel#reading {{ color: {accent}; font-size: 30px; }}")
-            value.ensurePolished()
-            # Reserve the installed font's full line box even when the layout is tight.
-            value.setMinimumHeight(value.fontMetrics().height() + 6)
-            column.addWidget(value)
-            column.addWidget(label(name, "muted"))
-            bar = SmoothBar(); bar.setRange(0, 100); bar.setTextVisible(False)
-            bar.accent = accent
-            column.addWidget(bar)
-            metrics_row.addLayout(column, 1)
+        metrics_row.setSpacing(8)
+        for name, accent in zip(("CPU", "GPU", "RAM"), (ACCENTS[0], ACCENTS[3], ACCENTS[4])):
+            value = label("—", "metric")
+            bar = ActivityDial(label(name, "caption"), value, accent, 98)
+            metrics_row.addWidget(bar, 1)
             self.metrics[name] = value, bar
         layout.addLayout(metrics_row)
-        hardware = QGridLayout()
-        hardware.setHorizontalSpacing(20)
+        hardware_card = QFrame()
+        hardware_card.setObjectName("inset")
+        hardware = QGridLayout(hardware_card)
+        hardware.setContentsMargins(15, 6, 14, 7)
+        hardware.setHorizontalSpacing(14)
         hardware.setVerticalSpacing(0)
         self.gpu_temperature_value = label("—", "reading")
-        self.gpu_temperature_value.setStyleSheet("QLabel#reading { font-size: 26px; color: #ffd166; }")
+        self.gpu_temperature_value.setStyleSheet("QLabel#reading { font-size: 23px; color: #ffad43; }")
         self.cpu_temperature_value = label("—", "reading")
-        self.cpu_temperature_value.setStyleSheet("QLabel#reading { font-size: 26px; }")
+        self.cpu_temperature_value.setStyleSheet("QLabel#reading { font-size: 23px; }")
         self.gpu_clock_value = label("—", "reading")
-        self.gpu_clock_value.setStyleSheet("QLabel#reading { font-size: 20px; }")
+        self.gpu_clock_value.setStyleSheet("QLabel#reading { font-size: 16px; }")
         self.cpu_clock_value = label("—", "reading")
-        self.cpu_clock_value.setStyleSheet("QLabel#reading { font-size: 20px; }")
+        self.cpu_clock_value.setStyleSheet("QLabel#reading { font-size: 16px; }")
         for column, (name, reading, clock) in enumerate((("CPU", self.cpu_temperature_value, self.cpu_clock_value), ("GPU", self.gpu_temperature_value, self.gpu_clock_value))):
             pair = QHBoxLayout()
             pair.setSpacing(8)
@@ -482,17 +497,17 @@ class Island(QWidget):
             pair.addStretch()
             hardware.addLayout(pair, 0, column)
             hardware.addWidget(clock, 1, column)
-        layout.addLayout(hardware)
+        layout.addWidget(hardware_card)
         self.clock_stats = label("CPU clock — · GPU —", "muted")
         self.thermal_stats = label("CPU temp — · GPU —", "muted")
         self.clock_stats.hide()
         self.thermal_stats.hide()
         self.thermal_stats.setToolTip("CPU temperature unavailable.\nRun LibreHardwareMonitor or OpenHardwareMonitor.")
         self.cpu_temperature_value.setToolTip(self.thermal_stats.toolTip())
-        self.gpu_name = label("GPU sensors run while this panel is open.", "muted")
+        self.gpu_name = SingleLine("GPU sensors run while this panel is open.", "muted")
         self.gpu_name.setToolTip("NVIDIA NVML: readings directly from the driver. Paused while this panel is closed.")
         layout.addWidget(self.gpu_name)
-        self.network_label = label("", "muted")
+        self.network_label = SingleLine("", "muted")
         self.download_label = label("Checking downloads…", "muted")
         layout.addWidget(self.network_label)
         self.download_label.hide()
@@ -510,28 +525,44 @@ class Island(QWidget):
         layout.setContentsMargins(0, 8, 0, 0)
         layout.setSpacing(12)
         meta = QHBoxLayout()
-        music = label()
-        music.setPixmap(icon("music", ACCENTS[1]).pixmap(42, 42))
-        music.setFixedSize(48, 48)
+        self.music_tile = symbol_tile("music", ACCENTS[1], 64, artwork=True)
+        self.music_placeholder = self.music_tile.pixmap()
+        self.cover = None
+        meta.setSpacing(14)
         title_group = QVBoxLayout()
         title_group.setSpacing(4)
-        self.media_title = label("No media playing", "heading", True)
-        self.media_title.setMaximumHeight(64)
-        self.media_title.setMinimumWidth(0)
-        self.media_title.setStyleSheet("font-size: 20px;")
-        self.artist = label("Play music or video in your favorite app.", "muted", True)
-        self.artist.setMaximumHeight(36)
+        self.media_title = SingleLine("No media playing", "heading")
+        self.artist = SingleLine("", "muted")
+        title_group.addStretch()
         title_group.addWidget(self.media_title)
         title_group.addWidget(self.artist)
-        meta.addWidget(music)
+        title_group.addStretch()
+        meta.addWidget(self.music_tile)
         meta.addLayout(title_group, 1)
         layout.addLayout(meta)
+        self.timeline_row = QWidget()
+        times = QHBoxLayout(self.timeline_row)
+        times.setContentsMargins(0, 0, 0, 0)
+        self.elapsed_label = label("", "caption")
+        self.remaining_label = label("", "caption")
+        self.timeline = QProgressBar()
+        self.timeline.setObjectName("timeline")
+        self.timeline.setAccessibleName("Playback position")
+        self.timeline.setTextVisible(False)
+        self.timeline.setRange(0, 1000)
+        self.timeline.setFixedHeight(5)
+        times.addWidget(self.elapsed_label)
+        times.addWidget(self.timeline, 1)
+        times.addWidget(self.remaining_label)
+        layout.addWidget(self.timeline_row)
         row = QHBoxLayout()
         row.setSpacing(22)
         row.addStretch()
         self.media_buttons = []
         for name, key, hint in (("prev", 0xB1, "Previous track"), ("play", 0xB3, "Play or pause"), ("next", 0xB0, "Next track")):
-            w = QPushButton(); w.setIcon(icon(name, "#141015" if name == "play" else "#f5f7fa")); w.setIconSize(QSize(28, 28))
+            w = QPushButton()
+            w.setIcon(icon(name, "#141015" if name == "play" else "#f5f7fa"))
+            w.setIconSize(QSize(32, 32))
             w.setObjectName("play" if name == "play" else "transport")
             w.setFixedSize(56, 56); w.setToolTip(hint); w.setAccessibleName(hint)
             w.clicked.connect(lambda checked=False, k=key: native.media_key(k))
@@ -552,8 +583,8 @@ class Island(QWidget):
         layout.setContentsMargins(0, 8, 0, 0)
         layout.setSpacing(10)
         title = QHBoxLayout()
-        self.focus_state = label("Focus session", "muted")
-        title.addWidget(self.focus_state)
+        self.focus_state = label("Ready", "caption")
+        title.addWidget(label("Session length", "muted"))
         title.addStretch()
         self.duration = QComboBox()
         for minutes in (5, 15, 25, 45, 60):
@@ -564,44 +595,46 @@ class Island(QWidget):
         title.addWidget(self.duration)
         layout.addLayout(title)
         self.timer_label = label("25:00", "timer")
-        self.timer_label.setStyleSheet("font-size: 56px; color: #ffd166;")
-        self.timer_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(self.timer_label)
-        self.focus_progress = SmoothBar()
-        self.focus_progress.setRange(0, 100)
-        self.focus_progress.accent = ACCENTS[2]
-        self.focus_progress.setTextVisible(False)
+        self.focus_progress = ActivityDial(self.focus_state, self.timer_label, ACCENTS[2], 148)
         self.focus_progress.setAccessibleName("Focus time remaining")
         layout.addWidget(self.focus_progress)
         row = QHBoxLayout()
+        row.addStretch()
         self.focus_button = button("Start focus", self.toggle_focus, True)
+        self.focus_button.setMinimumWidth(148)
         row.addWidget(self.focus_button)
         reset = QPushButton()
         reset.setIcon(icon("reset"))
-        reset.setObjectName("transport")
-        reset.setFixedSize(44, 40)
+        reset.setFixedSize(52, 38)
         reset.setAccessibleName("Reset timer")
         reset.setToolTip("Reset timer")
         reset.clicked.connect(self.reset_focus)
         row.addWidget(reset)
+        row.addStretch()
         layout.addLayout(row)
 
     def build_transfer(self):
         layout = self.page("Send")
         layout.setContentsMargins(0, 10, 0, 0)
         head = QHBoxLayout()
-        mark = label()
-        mark.setPixmap(icon("send", ACCENTS[3]).pixmap(40, 40))
+        mark = symbol_tile("share", ACCENTS[3], 48)
         head.addWidget(mark)
         names = QVBoxLayout()
         names.setSpacing(2)
         names.addWidget(label("LocalSend", "heading"))
-        names.addWidget(label("Drop files. Choose a recipient.", "muted"))
+        self.localsend_label = label("Ready to send" if self.localsend else "Choose LocalSend in settings.", "muted")
+        names.addWidget(self.localsend_label)
         head.addLayout(names, 1)
         self.file_count = label("0", "reading")
         self.file_count.setStyleSheet("QLabel#reading { font-size: 32px; color: #80c7ff; }")
         head.addWidget(self.file_count)
         layout.addLayout(head)
+        self.drop_target = button("Drop files here", self.choose_files)
+        self.drop_target.setIcon(symbol("share", ACCENTS[3]))
+        self.drop_target.setIconSize(QSize(40, 40))
+        self.drop_target.setStyleSheet("QPushButton { background: rgba(60,130,235,24); color: #a7d3ff; border: 1px dashed #34485e; border-radius: 18px; } QPushButton:hover, QPushButton:focus { border-color: #6ab8ff; }")
+        self.drop_target.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        layout.addWidget(self.drop_target, 1)
         self.file_list = QListWidget()
         self.file_list.setAccessibleName("Files to open in LocalSend")
         self.file_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
@@ -615,20 +648,23 @@ class Island(QWidget):
         layout.addLayout(row)
         self.send_button = button("Continue in LocalSend", self.send_files, True)
         layout.addWidget(self.send_button)
-        self.localsend_label = label("LocalSend detected" if self.localsend else "Choose the LocalSend app in settings.", "muted")
-        layout.addWidget(self.localsend_label)
         self.update_files()
 
     def build_tasks(self):
         layout = self.page("Tasks")
         layout.setContentsMargins(0, 10, 0, 0)
         head = QHBoxLayout()
+        head.addWidget(symbol_tile("tasks", ACCENTS[4], 43))
         head.addWidget(label("Today", "heading"))
         self.task_count = label("", "muted")
         self.task_count.setStyleSheet("color: #c3abff; font-size: 13px;")
         head.addStretch()
         head.addWidget(self.task_count)
         layout.addLayout(head)
+        self.tasks_empty = label("No reminders yet", "muted")
+        self.tasks_empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.tasks_empty.setStyleSheet("QLabel { background: rgba(166,125,231,17); border-radius: 16px; color: #c3b4d3; }")
+        layout.addWidget(self.tasks_empty, 1)
         self.task_list = QListWidget()
         self.task_list.setAccessibleName("Task list; press Space to mark complete")
         self.task_list.itemChanged.connect(self.save_tasks)
@@ -643,7 +679,7 @@ class Island(QWidget):
         self.task_entry.returnPressed.connect(self.add_task)
         layout.addWidget(self.task_entry)
         layout.addWidget(button("Delete selected task", self.remove_task))
-        layout.addWidget(label("Double-click to edit. Saved on this laptop.", "muted"))
+        self.task_list.setToolTip("Double-click a task to edit it.")
 
     def save(self):
         try:
@@ -682,7 +718,9 @@ class Island(QWidget):
     def update_task_count(self):
         total = self.task_list.count()
         done = sum(self.task_list.item(i).checkState() == Qt.CheckState.Checked for i in range(total))
-        self.task_count.setText(f"{done}/{total} done" if total else "No tasks")
+        self.task_count.setText(f"{done}/{total} done" if total else "")
+        self.tasks_empty.setVisible(not total)
+        self.task_list.setVisible(bool(total))
 
     def screen_target(self):
         return next((s for s in QApplication.screens() if s.name() == self.screen_name), QApplication.primaryScreen())
@@ -735,6 +773,8 @@ class Island(QWidget):
         edge = not self.expanded and self.store.data["edge_bar"]
         self.shell.setVisible(not edge)
         self.header.setVisible(not edge)
+        self.more.setVisible(self.expanded)
+        self.update_activity_header()
         self.apply_material()
         self.layout.activate()
         self.shell.setGeometry(self.rect())
@@ -760,7 +800,7 @@ class Island(QWidget):
         if hasattr(self, "store"):
             ratio = self.devicePixelRatioF()
             native.round_window(self.winId(), round(self.width() * ratio), round(self.height() * ratio),
-                                round((4 if self.height() <= 12 else 32 if self.expanded else 24) * ratio))
+                                round(min(self.height() / 2, 38 if self.expanded else 24) * ratio))
         super().resizeEvent(event)
 
     def apply_material(self):
@@ -770,14 +810,14 @@ class Island(QWidget):
         index = self.tabs.currentIndex()
         signature = (material, index, self.expanded)
         if getattr(self, "material_signature", None) != signature:
-            tint = "rgba(9,11,14,218)" if material else "#090b0e"
+            tint = "rgba(4,4,6,230)" if material else "#050506"
             accent = ACCENTS[index]
             self.tabs.tabBar().accent = accent
-            radius = 32 if self.expanded else 24
-            self.setStyleSheet(STYLE + f"\nQFrame#shell {{ background: {tint}; border-radius: {radius}px; }}\n"
+            radius = 38 if self.expanded else 24
+            self.setStyleSheet(self.theme + f"\nQFrame#shell {{ background: {tint}; border-radius: {radius}px; }}\n"
                               f"QPushButton#primary {{ background: {accent}; color: #0c1016; }}\n"
                               "QTabBar::tab:selected { color: #0c1016; }\n"
-                              f"QSlider::sub-page:horizontal {{ background: {accent}; }}")
+                              "QSlider::sub-page:horizontal { background: #f3f3f6; }")
             self.material_signature = signature
 
     def tab_changed(self, index):
@@ -831,8 +871,7 @@ class Island(QWidget):
         gpu = self.gpu_data
         value, bar = self.metrics["GPU"]
         value.setText(f"{gpu['load']}%" if gpu.get("load") is not None else "—")
-        if gpu.get("load") is not None:
-            bar.setValue(gpu["load"])
+        bar.setValue(gpu.get("load"))
         name = gpu.get("name", "GPU sensor unavailable")
         used, total = gpu.get("memory_used"), gpu.get("memory_total")
         suffix = f" · VRAM {used / 2**30:.1f}/{total / 2**30:.0f} GB" if used is not None and total else ""
@@ -909,12 +948,45 @@ class Island(QWidget):
 
     def notify(self, text):
         self.toast_until = time.monotonic() + 5
-        self.summary.setText(self.summary.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, max(100, self.summary.width())))
-        self.summary.setToolTip(text)
+        self.toast_text = " ".join(text.split())
+        self.update_activity_header()
+
+    def update_activity_header(self):
+        index = self.tabs.currentIndex() if self.expanded else 0
+        detail = "" if self.expanded else self.desktop_clock.text()
+        compact_music = False
+        title = ACTIVITIES[index][1]
+        if time.monotonic() < self.toast_until:
+            title = self.toast_text
+        elif not self.expanded:
+            if self.focus.deadline is not None:
+                index, title, detail = 2, "Focus", self.timer_label.text()
+            elif self.media.get("playing"):
+                index, title, detail = 1, self.media.get("title") or "Now Playing", ""
+                compact_music = True
+        glyph = ACTIVITIES[index][0]
+        ratio = self.devicePixelRatioF()
+        key = (glyph, ratio, compact_music, self.cover.cacheKey() if compact_music and self.cover else 0)
+        if self.header_symbol != key:
+            if compact_music:
+                art = self.cover or self.music_placeholder
+                pixels = round(24 * ratio)
+                small = art.scaled(pixels, pixels, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+                small.setDevicePixelRatio(ratio)
+                self.dot.setPixmap(small)
+            else:
+                self.dot.setPixmap(symbol(glyph, ACCENTS[index]).pixmap(QSize(23, 23), ratio))
+            self.header_symbol = key
+        self.summary.setText(title)
+        if compact_music:
+            if self.clock_label.pixmap().isNull():
+                self.clock_label.setPixmap(symbol("wave", ACCENTS[1]).pixmap(QSize(20, 20), ratio))
+        else:
+            self.clock_label.setText(detail)
+        self.clock_label.setVisible(bool(detail) or compact_music)
 
     def refresh(self):
         now = datetime.now()
-        self.clock_label.setText(now.strftime("%H:%M"))
         self.desktop_clock.setText(now.strftime("%H:%M"))
         day = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"][now.weekday()]
         month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][now.month - 1]
@@ -937,15 +1009,20 @@ class Island(QWidget):
             elapsed = max(.1, stamp - previous_time)
             down = max(0, io.bytes_recv - previous_io.bytes_recv) / elapsed / 1024
             up = max(0, io.bytes_sent - previous_io.bytes_sent) / elapsed / 1024
-            self.network_label.setText(f"Network   Down {down:.0f} KB/s    Up {up:.0f} KB/s")
+            self.network_label.setText(f"Network    ↓ {down:.0f} KB/s     ↑ {up:.0f} KB/s")
             self.net_previous = stamp, io
         battery = psutil.sensors_battery()
-        power_text = "Battery unavailable"
+        power_text = "Unavailable"
+        power_source = "Battery"
         if battery:
-            power_text = f"{battery.percent:.0f}%\n{'Plugged in' if battery.power_plugged else 'On battery'}"
+            power_text = f"{battery.percent:.0f}%"
+            power_source = "Plugged in" if battery.power_plugged else "On battery"
             if self.last_power is not None and self.last_power != battery.power_plugged:
-                self.notify(power_text)
+                self.notify(f"{power_source} · {power_text}")
             self.last_power = battery.power_plugged
+        self.power_source.setText(power_source)
+        self.battery_glyph.setVisible(battery is not None)
+        self.battery_glyph.set_charge(battery.percent if battery else None, battery.power_plugged if battery else False)
         self.battery_label.setText(power_text)
         if self.focus.completed():
             self.notify("Focus session complete. Time for a break.")
@@ -955,11 +1032,25 @@ class Island(QWidget):
         timer_text = f"{seconds // 60:02d}:{seconds % 60:02d}"
         self.timer_label.setText(timer_text)
         self.focus_progress.setValue(round(seconds / self.focus.duration * 100))
-        self.focus_state.setText("Focusing" if self.focus.deadline is not None else "Session complete" if seconds == 0 else "Paused" if seconds < self.focus.duration else "Focus session")
+        self.focus_state.setText("Focusing" if self.focus.deadline is not None else "Complete" if seconds == 0 else "Paused" if seconds < self.focus.duration else "Ready")
         self.focus_button.setText("Pause" if self.focus.deadline is not None else "Start focus" if seconds == self.focus.duration else "Resume")
+        self.focus_button.setIcon(icon("pause" if self.focus.deadline is not None else "play", "#15100a"))
         self.duration.setEnabled(self.focus.deadline is None and seconds == self.focus.duration)
         self.media_title.setText(self.media.get("title") or "No media playing")
-        self.artist.setText(self.media.get("artist") or ("Play music or video in your favorite app." if self.media.get("available") else "Metadata unavailable. Use the Windows media controls."))
+        if self.expanded and self.tabs.currentIndex() == 1:
+            timeline = self.media.get("timeline")
+            self.timeline_row.setVisible(bool(timeline and timeline["duration"] > 0))
+            if timeline and timeline["duration"] > 0:
+                duration = timeline["duration"]
+                position = timeline["position"]
+                if self.media.get("playing") and timeline["updated"] > 0:
+                    position += max(0, time.time() - timeline["updated"]) * timeline["rate"]
+                position = max(0, min(duration, position))
+                self.timeline.setValue(round(1000 * position / duration))
+                elapsed, remaining = int(position), int(duration - position)
+                self.elapsed_label.setText(f"{elapsed // 60}:{elapsed % 60:02d}")
+                self.remaining_label.setText(f"−{remaining // 60}:{remaining % 60:02d}")
+        self.artist.setText(self.media.get("artist") or ("Windows media session" if self.media.get("title") else "Play music or video in a Windows app."))
         self.media_buttons[1].setIcon(icon("pause" if self.media.get("playing") else "play", "#141015"))
         volume = self.audio.read()
         if volume is None and int(stamp) % 5 == 0:
@@ -975,14 +1066,7 @@ class Island(QWidget):
             self.last_volume = volume
         else:
             self.volume_label.setText("Audio device unavailable")
-        if stamp >= self.toast_until:
-            summary = f"Focus  {timer_text}" if self.focus.deadline is not None else self.media.get("title") or "Sandzh Island"
-            self.summary.setText(self.summary.fontMetrics().elidedText(summary, Qt.TextElideMode.ElideRight, max(80, self.summary.width())))
-            self.summary.setToolTip(summary)
-        dot_active = bool(self.media.get('playing') or self.focus.deadline is not None)
-        if dot_active != self.last_dot_active:
-            self.dot.setStyleSheet(f"color: {'#9be5bf' if dot_active else '#b2b5bd'}; font-size: 13px;")
-            self.last_dot_active = dot_active
+        self.update_activity_header()
         if not self.smoke:
             hidden = self.store.data["fullscreen_hide"] and native.fullscreen_on(native.native_monitor(self.winId()))
             if hidden != self.fullscreen_hidden:
@@ -1005,6 +1089,8 @@ class Island(QWidget):
 
     def media_stopped(self, *_):
         self.media = {"title": "", "artist": "", "playing": False, "available": False}
+        self.cover = None
+        self.music_tile.setPixmap(self.music_placeholder)
 
     def read_media(self):
         self.media_buffer += bytes(self.media_process.readAllStandardOutput())
@@ -1016,7 +1102,11 @@ class Island(QWidget):
                     if value.get("type") == "cpu_temperature":
                         self.cpu_temperature = value.get("value")
                         self.render_hardware()
+                    elif value.get("type") == "playback":
+                        self.media.update(playing=value["playing"], timeline=value["timeline"])
                     else:
+                        self.cover = album_cover(value.pop("artwork", None), 64, self.devicePixelRatioF())
+                        self.music_tile.setPixmap(self.cover or self.music_placeholder)
                         self.media = value
             except (ValueError, UnicodeError):
                 pass
@@ -1076,7 +1166,10 @@ class Island(QWidget):
             item = QListWidgetItem(Path(path).name)
             item.setToolTip(path)
             self.file_list.addItem(item)
-        self.transfer_status.setText(f"{len(self.files)} files / folders ready." if self.files else "Drop files here, or use the buttons below.")
+        self.file_list.setVisible(bool(self.files))
+        self.drop_target.setVisible(not self.files)
+        count = len(self.files)
+        self.transfer_status.setText(f"{count} {'item' if count == 1 else 'items'} ready. Choose a device in LocalSend." if count else "Files and folders are supported.")
         self.file_count.setText(str(len(self.files)))
         self.send_button.setEnabled(bool(self.files) and bool(self.localsend))
 
@@ -1238,7 +1331,6 @@ def main():
     app.setApplicationName("Sandzh Island")
     app.setOrganizationName("Sandzh")
     app.setQuitOnLastWindowClosed(False)
-    app.setFont(QFont("Garet" if "Garet" in QFontDatabase.families() else "Segoe UI", 10))
     check_output = Path(sys.argv[sys.argv.index("--self-check") + 1]).resolve() if "--self-check" in sys.argv else None
     lock = QLockFile(str(Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.TempLocation)) / "SandIsland-session.lock"))
     if check_output is None and not lock.tryLock(100):
@@ -1257,6 +1349,7 @@ def main():
     if check_output:
         def capture_check():
             idle_sensor_active = island.sensor_worker.active
+            island.pinned = True
             island.expand(True)
             def finish_check():
                 report = {"status": "passed", "font": QFontInfo(island.media_title.font()).family(),
@@ -1268,7 +1361,7 @@ def main():
                           "gpu": island.gpu_data, "glass": island.glass_applied,
                           "idle_gpu_sampling": idle_sensor_active,
                           "cpu_clock_mhz": getattr(island, "cpu_frequency", None)}
-                if report["font"] not in ("Garet", "Segoe UI") or report["window"] != [456, PAGE_HEIGHTS[0]]:
+                if report["font"] != interface_fonts()[1] or report["window"] != [456, PAGE_HEIGHTS[0]]:
                     report["status"] = "failed"
                 def check_bounds():
                     expected_native = (round(island.width() * island.devicePixelRatioF()),

@@ -1,6 +1,7 @@
 // Event-driven Windows media + optional CPU temperature provider. No polling loop.
 using System;
 using System.Text;
+using System.IO;
 using System.Threading;
 using System.Management;
 using System.Web.Script.Serialization;
@@ -21,11 +22,13 @@ class MediaBridge {
     static Type WinType(string name) { return Type.GetType(name + ", " + name.Substring(0, name.LastIndexOf('.')) + ", ContentType=WindowsRuntime", true); }
     static object Call(object target, string method) { return target.GetType().GetMethod(method).Invoke(target, null); }
     static object Property(object target, string name) { return target.GetType().GetProperty(name).GetValue(target, null); }
-    public static void Wake() { Changed.Set(); }
-    static void Subscribe(object target, string name) {
+    static int MetadataChanged = 1;
+    public static void Wake() { Interlocked.Exchange(ref MetadataChanged, 1); Changed.Set(); }
+    public static void WakePlayback() { Changed.Set(); }
+    static void Subscribe(object target, string name, string callback = "Wake") {
         var e = target.GetType().GetEvent(name);
         var parameters = e.EventHandlerType.GetMethod("Invoke").GetParameters().Select(p => Expression.Parameter(p.ParameterType)).ToArray();
-        var handler = Expression.Lambda(e.EventHandlerType, Expression.Call(typeof(MediaBridge).GetMethod("Wake")), parameters).Compile();
+        var handler = Expression.Lambda(e.EventHandlerType, Expression.Call(typeof(MediaBridge).GetMethod(callback)), parameters).Compile();
         var token = e.GetAddMethod().Invoke(target, new object[] { handler });
         Subscriptions.Add(Tuple.Create(target, e, token, handler));
     }
@@ -42,7 +45,46 @@ class MediaBridge {
     static void Output(object value) {
         lock (OutputLock) { Console.WriteLine(Json.Serialize(value)); Console.Out.Flush(); }
     }
+    static string Artwork(object reference) {
+        if (reference == null) return null;
+        try {
+            var streams = "Windows.Storage.Streams.";
+            var open = WinType(streams + "IRandomAccessStreamReference").GetMethod("OpenReadAsync");
+            var random = Await(open.Invoke(reference, null), streams + "IRandomAccessStreamWithContentType");
+            using (random as IDisposable) {
+                var api = WinType(streams + "IRandomAccessStream");
+                var size = Convert.ToInt64(api.GetProperty("Size").GetValue(random, null));
+                if (size < 1 || size > 512 * 1024) return null;
+                var input = api.GetMethod("GetInputStreamAt").Invoke(random, new object[] { (ulong)0 });
+                var ext = Assembly.LoadFrom(Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), "System.Runtime.WindowsRuntime.dll"))
+                                  .GetType("System.IO.WindowsRuntimeStreamExtensions");
+                var method = ext.GetMethods().First(m => m.Name == "AsStreamForRead" && m.GetParameters().Length == 1);
+                using (var stream = (Stream)method.Invoke(null, new object[] { input }))
+                using (var reader = new BinaryReader(stream)) {
+                    var bytes = reader.ReadBytes((int)size);
+                    return bytes.Length == size ? Convert.ToBase64String(bytes) : null;
+                }
+            }
+        } catch { return null; }
+    }
+
+    static object Timeline(object playback) {
+        try {
+            var timeline = Call(Session, "GetTimelineProperties");
+            var start = (TimeSpan)Property(timeline, "StartTime");
+            var duration = ((TimeSpan)Property(timeline, "EndTime") - start).TotalSeconds;
+            if (duration <= 0) return null;
+            return new {
+                duration = duration, position = ((TimeSpan)Property(timeline, "Position") - start).TotalSeconds,
+                updated = (((DateTimeOffset)Property(timeline, "LastUpdatedTime")).UtcDateTime -
+                           new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds,
+                rate = Convert.ToDouble(Property(playback, "PlaybackRate") ?? 1.0)
+            };
+        } catch { return null; }
+    }
+
     static void Refresh() {
+        bool metadata = Interlocked.Exchange(ref MetadataChanged, 0) != 0;
         var current = Call(Manager, "GetCurrentSession");
         if (current != Session) {
             if (Session != null) {
@@ -52,16 +94,24 @@ class MediaBridge {
                 }
             }
             Session = current;
+            metadata = true;
             if (Session != null) {
                 Subscribe(Session, "MediaPropertiesChanged");
-                Subscribe(Session, "PlaybackInfoChanged");
+                Subscribe(Session, "PlaybackInfoChanged", "WakePlayback");
+                Subscribe(Session, "TimelinePropertiesChanged", "WakePlayback");
             }
         }
         if (Session == null) { Output(new { title = "", artist = "", playing = false, available = true }); return; }
-        var p = Await(Call(Session, "TryGetMediaPropertiesAsync"), "Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties");
-        Output(new { title = Property(p, "Title"), artist = Property(p, "Artist"),
-            playing = Property(Call(Session, "GetPlaybackInfo"), "PlaybackStatus").ToString() == "Playing",
-            available = true });
+        var playback = Call(Session, "GetPlaybackInfo");
+        bool playing = Property(playback, "PlaybackStatus").ToString() == "Playing";
+        var timeline = Timeline(playback);
+        if (metadata) {
+            var p = Await(Call(Session, "TryGetMediaPropertiesAsync"), "Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties");
+            Output(new { title = Property(p, "Title"), artist = Property(p, "Artist"),
+                         artwork = Artwork(Property(p, "Thumbnail")), timeline, playing, available = true });
+        } else {
+            Output(new { type = "playback", timeline, playing });
+        }
     }
     static void Temperature() {
         if (!TemperatureChecked) {

@@ -17,6 +17,6 @@ The Qt archives above provide source for the runtime modules, plugins, and their
 
 The installer is built with [Inno Setup](https://jrsoftware.org/), which has its own [license](https://github.com/jrsoftware/issrc/blob/main/license.txt). The Inno Setup compiler is not part of the application download.
 
-**Fonts:** Garet belongs to Type Forward and is optional. No Garet or Segoe UI font files are bundled. Install Garet separately from [Type Forward](https://typeforward.com/typefaces/garet/) if desired; otherwise the app uses Windows' installed Segoe UI.
+**Fonts:** Sandzh Island uses locally available SF Pro, Inter, or Segoe UI. Font files are not distributed with the application.
 
 **LocalSend:** not bundled or modified. The user installs it separately; Sandzh Island passes selected local paths to its executable. Transfer discovery, approval, recipients, and progress remain in LocalSend.

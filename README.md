@@ -11,7 +11,7 @@ A small floating activity capsule for Windows, by **SandyFauzi**. Dark glass, sm
 **Windows 10 22H2 or Windows 11, x64.** Python is not needed for the downloads.
 
 1. Open [Releases](https://github.com/SandyFauzi/sandzh-island/releases/latest).
-2. Download `Sandzh-Island-0.1.0-windows-x64-setup.exe` and run it.
+2. Download the latest `windows-x64-setup.exe` asset and run it.
 3. Launch **Sandzh Island** from Start. Hover over the small white line at the top of your screen.
 
 The installer installs for your Windows account without administrator access. A desktop shortcut is optional; automatic startup is off until you enable it in settings. Uninstall through Windows Settings → Apps. Saved tasks/settings are kept so you can reinstall.
@@ -29,14 +29,14 @@ This first release is unsigned, so Windows may show an unknown-publisher/SmartSc
 - **Settings → Edge bar color:** choose a preset or **Custom…**. The concealed line defaults to white.
 - Disable **Collapse to a top edge line** if you prefer a compact capsule while idle.
 
-The active tab is a full colored pill. Animations run only when something changes and respect Windows' animation setting. Garet Book/Heavy is used when installed; otherwise the interface uses Segoe UI. Garet can be obtained separately from [Type Forward](https://typeforward.com/typefaces/garet/).
+The compact capsule shows the running focus timer or the current track. The active tab uses a colored pill. Motion respects the Windows animation setting. The interface picks locally available SF Pro Text and Display faces, followed by Inter and Segoe UI.
 
 ## Activities
 
 | Tab | Features |
 | --- | --- |
 | Overview | CPU/RAM usage, NVIDIA GPU usage/VRAM/temperature/clock, CPU clock, battery, network, local time/date, shortcuts |
-| Media | Active Windows media-session metadata, previous/play-pause/next, system volume |
+| Media | Track, artist, artwork and timeline when supplied by the Windows player, transport controls, system volume |
 | Focus | Adjustable focus timer, pause/resume/reset, completion sound and notification |
 | Send | Drag/drop or choose local files/folders, then continue in LocalSend |
 | Tasks | Add, complete, double-click to edit, delete; saved locally |
@@ -65,7 +65,7 @@ GPU sampling stops and releases NVML when Overview is not visible. CPU/RAM/netwo
 
 Settings and tasks: `%LOCALAPPDATA%\SandIsland\settings.json`. Errors: `%LOCALAPPDATA%\SandIsland\error.log`. The legacy folder name preserves earlier versions' data. The selected file queue and optional clipboard preview stay in memory. Clipboard preview is off by default and keeps no history.
 
-No telemetry, cloud account, automatic update service, or app internet requests are implemented. Source and packages do not contain personal settings, credentials, user documents, or Garet font files.
+Artwork is read from the active Windows media session and kept in memory. Sandzh Island has no telemetry, cloud account, or automatic updates. Source and packages exclude personal settings, credentials, user documents, and fonts.
 
 ## Build from source
 
@@ -97,7 +97,7 @@ python smoke_test.py ..\preview
 .\.dist\SandzhIsland\SandzhIsland.exe --self-check C:\Temp\SandzhIsland-check --capture-all
 ```
 
-The smoke check uses temporary settings and mocks LocalSend launch; it does not transmit files. The packaged check opens real windows, writes screenshots/diagnostics, and exits. Hardware availability depends on the machine. Validation so far includes Windows 10 22H2, two 1920×1080 monitors, Garet, NVIDIA NVML, media/volume, all activities, and concealment. Windows 11 and other display configurations still need community testing.
+The smoke check uses temporary settings and mocks LocalSend launch. The packaged check opens real windows, writes screenshots and diagnostics, and exits. Validation includes Windows 10 22H2, two 1920×1080 monitors, SF Pro Display, NVIDIA NVML, all five activities and concealment.
 
 ## License and credits
 
