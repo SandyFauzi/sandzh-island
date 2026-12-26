@@ -1,10 +1,12 @@
 # Sandzh Island
 
-A small floating activity capsule for Windows, by **SandyFauzi**. Dark glass, smooth transitions, useful system readings, media controls, a focus timer, tasks, and file handoff to LocalSend.
+A live island at the top edge of Windows, by **SandyFauzi**. It changes its shape with what happens: a new song, the volume, the charger, a running timer, a finished conversion. Opened, it has system readings, media controls, a focus timer, reminders, file conversion, and file handoff to LocalSend.
 
 [Download Windows installer](https://github.com/SandyFauzi/sandzh-island/releases/latest) · [Portable download](https://github.com/SandyFauzi/sandzh-island/releases/latest) · [Report an issue](https://github.com/SandyFauzi/sandzh-island/issues)
 
-![Sandzh Island Overview](docs/overview.png)
+![The closed island: a new song, music, two activities parting, two activities, charging, timer over](docs/live-v2.png)
+
+![The open island, page Overview](docs/overview-v2.png)
 
 ## Install
 
@@ -18,36 +20,44 @@ The installer installs for your Windows account without administrator access. A 
 
 **Portable:** download the ZIP, extract the entire `SandzhIsland` folder, then open `SandzhIsland.exe`. Keep `_internal` and the executable together. Portable here means no installer is required; settings still use the Windows user profile.
 
-This first release is unsigned, so Windows may show an unknown-publisher/SmartScreen prompt. SHA-256 checksums are included with the release. The installer does not bundle fonts, LocalSend, or sensor drivers.
+The Windows installer is unsigned, so Windows may show an unknown-publisher/SmartScreen prompt. SHA-256 checksums are included with the release. The installer does not bundle fonts, LocalSend, or sensor drivers.
 
 ## Use
 
 - Hover to expand; move away to collapse. Click the header to pin.
 - **Ctrl+Alt+Space:** show and expand. **Ctrl+Alt+D:** hide/show. **Esc:** unpin and collapse.
-- Open **Settings** with the three-dot button, right-click, or the tray icon.
-- Choose your monitor, top offset, glass effect, fullscreen hiding, and optional startup.
-- **Settings → Edge bar color:** choose a preset or **Custom…**. The concealed line defaults to white.
-- Disable **Collapse to a top edge line** if you prefer a compact capsule while idle.
+- Open the menu with the three-dot button, a right-click, or the tray icon. It has the screen, the distance to the edge, glass, hiding in full screen, and start with Windows.
+- The white line at the edge gives way when something happens. With **Collapse to a Line** off, date and time stay visible instead.
+- **Show Live Activities** off: only alerts and running conversions appear by themselves.
 
-The compact capsule shows the running focus timer or the current track. The active tab uses a colored pill. Motion respects the Windows animation setting. The interface picks locally available SF Pro Text and Display faces, followed by Inter and Segoe UI.
+## Live activities
 
-## Activities
-
-| Tab | Features |
+| Event | What you see |
 | --- | --- |
-| Overview | CPU/RAM usage, NVIDIA GPU usage/VRAM/temperature/clock, CPU clock, battery, network, local time/date, shortcuts |
-| Media | Track, artist, artwork and timeline when supplied by the Windows player, transport controls, system volume |
-| Focus | Adjustable focus timer, pause/resume/reset, completion sound and notification |
-| Send | Drag/drop or choose local files/folders, then continue in LocalSend |
-| Tasks | Add, complete, double-click to edit, delete; saved locally |
+| New song | Cover, title and artist, then only the cover and bars that follow the real loudness |
+| Focus timer | Ring and countdown; when it ends, buttons to start again or close |
+| Conversion | Progress; when it ends, a button that shows the files |
+| Volume, charger | A bar, or the battery filling up |
+| Copied text | A short note, if **Show Copied Text** is on |
+
+Two lasting activities share the place: the second one parts from the pill as a bubble. Click either one to open its page. Motion uses springs and respects the Windows animation setting. The interface uses SF Pro when it is installed, otherwise Segoe UI.
+
+## Pages
+
+| Page | Features |
+| --- | --- |
+| Overview | CPU, GPU, RAM and VRAM, network, battery, date and time, folder shortcuts |
+| Media | Track, artist, artwork and timeline when the player supplies them, media keys, volume |
+| Focus | Timer from 5 to 60 minutes |
+| Send | Drop or choose files, then continue in LocalSend |
+| Convert | Drop files and choose a format. Needs Sandzh Convert, otherwise the page is hidden |
+| Tasks | Add, tick, edit and remove reminders; saved locally |
 
 The first folder shortcut opens `S:\Code` when it exists, otherwise Documents. Downloads shows temporary browser download files, without inventing progress percentages.
 
-![Focus timer](docs/focus.png)
-
 ## LocalSend
 
-Install [LocalSend](https://localsend.org/) separately. Drop files/folders onto Sandzh Island, then select **Continue in LocalSend** and choose the receiving device there. If it is not found automatically, use **Settings → Choose LocalSend location…**. The integration was tested with LocalSend 1.17.0.
+Install [LocalSend](https://localsend.org/) separately. Drop files/folders onto Sandzh Island, choose **Send**, then the button **Send**, and choose the receiving device there. If it is not found automatically, choose its location in the menu. The integration was tested with LocalSend 1.17.0.
 
 LocalSend manages discovery, recipients, approval, and transfer progress. Sandzh Island never chooses a recipient automatically and does not implement its own network transfer service.
 
@@ -59,7 +69,7 @@ LocalSend manages discovery, recipients, approval, and transfer progress. Sandzh
 - Media metadata depends on the player exposing a Windows media session. Transport buttons use Windows media keys.
 - Glass appearance depends on the Windows compositor. It can be disabled.
 
-GPU sampling stops and releases NVML when Overview is not visible. CPU/RAM/network sampling also runs only while Overview is visible. Media updates use an event-driven .NET Framework helper; no permanent PowerShell process or ambient animation loop runs. No fixed CPU/memory usage is guaranteed across machines.
+GPU sampling stops and releases NVML when Overview is not visible. CPU/RAM/network sampling also runs only while Overview is visible. Media updates use an event-driven .NET Framework helper; no permanent PowerShell process runs, and nothing moves without a reason: the bars read the loudness of Windows only while music plays and somebody can see them. No fixed CPU/memory usage is guaranteed across machines.
 
 ## Local data
 
@@ -72,8 +82,6 @@ Artwork is read from the active Windows media session and kept in memory. Sandzh
 Use Windows x64 with Python **3.12.5** and the installed .NET Framework compiler. No .NET SDK is required.
 
 ```powershell
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements-build.txt
 .\build.ps1
 ```
@@ -93,11 +101,11 @@ Checks:
 
 ```powershell
 python -m unittest -v test_core.py
-python smoke_test.py ..\preview
-.\.dist\SandzhIsland\SandzhIsland.exe --self-check C:\Temp\SandzhIsland-check --capture-all
+python smoke_test.py ..\preview            # or one group: shapes, pages, files
+.\.dist\SandzhIsland\SandzhIsland.exe --self-check C:\Temp\SandzhIsland-check
 ```
 
-The smoke check uses temporary settings and mocks LocalSend launch. The packaged check opens real windows, writes screenshots and diagnostics, and exits. Validation includes Windows 10 22H2, two 1920×1080 monitors, SF Pro Display, NVIDIA NVML, all five activities and concealment.
+The smoke check uses temporary settings and mocks LocalSend launch. The packaged check opens real windows, writes screenshots and diagnostics, and exits. Validation includes Windows 10 22H2, two 1920×1080 monitors, SF Pro Display, NVIDIA NVML, all pages, and the live activities.
 
 ## License and credits
 

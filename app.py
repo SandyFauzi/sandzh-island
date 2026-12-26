@@ -1,1418 +1,1339 @@
-"""Sand Island: independently authored desktop capsule for this Windows laptop."""
-import ctypes
-from ctypes import wintypes
-from datetime import datetime
+"""Sandzh Island: a small panel at the top edge of the screen."""
+
+from __future__ import annotations
+
 import json
 import logging
 import os
-from pathlib import Path
 import subprocess
 import sys
 import time
-from functools import lru_cache
+from contextlib import contextmanager
+from ctypes import wintypes
+from datetime import datetime
+from pathlib import Path
+from typing import List, Optional, Tuple
 
 import psutil
-from PyQt6.QtCore import (Qt, QTimer, QRect, QSize, QPropertyAnimation, QEasingCurve, pyqtProperty,
-                          QProcess, QAbstractNativeEventFilter, QLockFile, QStandardPaths)
-from PyQt6.QtGui import (QColor, QPainter, QPen, QIcon, QPixmap, QPainterPath,
-                         QFont, QFontInfo, QFontDatabase, QAction, QCursor)
-from PyQt6.QtWidgets import (QApplication, QWidget, QFrame, QLabel, QPushButton,
-    QVBoxLayout, QHBoxLayout, QGridLayout, QTabWidget, QProgressBar, QSlider, QListWidget,
-    QListWidgetItem, QLineEdit, QComboBox, QMenu, QSystemTrayIcon, QFileDialog,
-    QMessageBox, QAbstractItemView, QTabBar, QGraphicsOpacityEffect, QLayout, QSizePolicy,
-    QColorDialog)
+from PyQt6.QtCore import QAbstractNativeEventFilter, QLockFile, QPoint, QPointF, QProcess, QRect, QRectF, QSize, QStandardPaths, Qt, QTimer
+from PyQt6.QtGui import QColor, QCursor, QIcon, QPainterPath, QPen, QPixmap, QRegion
+from PyQt6.QtWidgets import QAbstractButton, QAbstractSlider, QApplication, QColorDialog, QFileDialog, QLineEdit, QMessageBox, QSystemTrayIcon, QWidget
 
-from core import Store, FocusTimer, find_localsend, handoff
-from sensors import SensorWorker
-from island_widgets import ActivityDial, BatteryGlyph, SingleLine, album_cover, symbol, symbol_tile
+import icons
+import look
 import native
+from converter import find_converter
+from core import Store, find_localsend
+from live import HEIGHT, Button, Live, Scene
+from look import DARK as theme
+from motion import Motion
+from pages import ConvertPage, FocusPage, MediaPage, OverviewPage, SendPage, TasksPage
+from pages.base import WIDTH
+from parts import RoundButton, Shadow, TabBar, album_cover, painter_for
+from sensors import SensorWorker
 
 ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
-ACCENTS = ("#55e78f", "#ff789a", "#ffad43", "#6ab8ff", "#c6a2ff")
-ACTIVITIES = (("activity", "Sandzh Island"), ("wave", "Now Playing"), ("timer", "Focus"),
-              ("share", "File Transfer"), ("tasks", "Reminders"))
-PAGE_HEIGHTS = (460, 340, 336, 390, 360)
-STYLE = """
-QWidget { color: #f5f5f5; font-family: 'BODY_FONT'; font-size: 14px; font-style: normal; }
-QFrame#shell { background: #050506; border: 0; border-radius: 38px; }
-QLabel { background: transparent; border: none; }
-QLabel#muted { color: #b3b3bb; font-size: 13px; }
-QLabel#heading { font-family: 'DISPLAY_FONT'; font-size: 23px; font-weight: 600; }
-QLabel#timer { font-family: 'DISPLAY_FONT'; font-size: 39px; font-weight: 400; color: #ffad43; }
-QLabel#metric { font-family: 'DISPLAY_FONT'; font-size: 24px; font-weight: 400; }
-QLabel#caption { font-size: 12px; color: #c5c5cb; }
-QLabel#activityTitle { font-size: 15px; font-weight: 500; }
-QLabel#compactValue { font-size: 14px; color: #eaeaec; }
-QFrame#inset { background: rgba(112,112,124,36); border-radius: 18px; }
-QLabel#reading { font-family: 'DISPLAY_FONT'; font-size: 30px; font-weight: 400; }
-QLabel#time { font-family: 'DISPLAY_FONT'; font-size: 42px; font-weight: 400; }
-QPushButton { background: rgba(255,255,255,18); border: 1px solid transparent; border-radius: 18px; padding: 7px 12px; min-height: 20px; }
-QPushButton:hover { background: #34373e; }
-QPushButton:pressed { background: #40444b; }
-QPushButton:focus { border: 1px solid #9be5bf; }
-QPushButton:disabled { color: #70747c; background: #1c1e22; }
-QPushButton#primary { background: #55e6a5; color: #0c1411; font-weight: 600; }
-QPushButton#primary:hover { background: #a1f1cd; }
-QPushButton#transport { background: transparent; border: none; border-radius: 28px; padding: 0; min-height: 56px; max-height: 56px; }
-QPushButton#transport:hover { background: rgba(255,255,255,26); }
-QPushButton#play { background: #f5f5f7; border: 0; border-radius: 28px; padding: 0; min-height: 56px; max-height: 56px; }
-QPushButton#play:hover { background: #dedee4; }
-QPushButton#play:focus { background: #ffc7d5; }
-QPushButton#transport:focus { background: #37373c; }
-QPushButton#icon { padding: 0; border-radius: 14px; background: rgba(128,128,138,46); min-height: 0; }
-QPushButton#icon:hover { background: #2c2f34; }
-QTabWidget::pane { border: 0; background: transparent; }
-QTabWidget::tab-bar { alignment: center; }
-QTabBar::tab { color: #aab2be; background: transparent; min-width: 64px; padding: 12px 6px; }
-QTabBar::tab:selected { color: #0c1016; border-bottom: 2px solid transparent; }
-QTabBar::tab:hover { color: #f5f5f5; }
-QProgressBar { border: 0; background: transparent; }
-QProgressBar::chunk { background: #9be5bf; border-radius: 2px; }
-QProgressBar#timeline { background: #303034; border-radius: 2px; }
-QProgressBar#timeline::chunk { background: #f3f3f6; border-radius: 2px; }
-QSlider::groove:horizontal { height: 6px; background: #303034; border-radius: 3px; }
-QSlider::sub-page:horizontal { background: #ececf0; border-radius: 3px; }
-QSlider::handle:horizontal { background: #f5f5f5; width: 12px; margin: -4px 0; border-radius: 6px; }
-QLineEdit, QComboBox { background: rgba(255,255,255,14); border: 1px solid #343a44; border-radius: 12px; padding: 8px; }
-QLineEdit:focus, QComboBox:focus { border: 1px solid #9be5bf; }
-QLineEdit { selection-background-color: #9be5bf; selection-color: #101113; }
-QComboBox QAbstractItemView { background: #202226; selection-background-color: #3a4b42; }
-QListWidget { background: transparent; border: none; outline: none; }
-QListWidget::item { padding: 6px; border-radius: 9px; }
-QListWidget::indicator { width: 16px; height: 16px; border: 1px solid #888891; border-radius: 8px; }
-QListWidget::indicator:checked { background: #c6a2ff; border: 3px solid #352847; }
-QListWidget::item:selected { background: #30383a; }
-QScrollBar:vertical { background: #191b1f; width: 7px; }
-QScrollBar::handle:vertical { background: #555962; border-radius: 3px; min-height: 20px; }
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
-QMenu { background: #202226; border: 1px solid #44474e; padding: 6px; }
-QMenu::item { padding: 7px 22px; }
-QMenu::item:selected { background: #363c40; }
-QToolTip { font-family: 'BODY_FONT'; font-size: 11px; font-weight: 400; color: #f5f5f5; background: #202226; border: 1px solid #41454e; border-radius: 6px; padding: 5px 8px; }
-"""
 
+LINE = (112, 8)
+DROP_HEIGHT = 178
+CORNER = 40
+# Space between the pill and its bubble.
+GAP = 7
 
-@lru_cache(maxsize=1)
-def interface_fonts():
-    families = set(QFontDatabase.families())
-    # Per-user fonts can exist on disk without appearing in Qt's Windows catalog.
-    folder = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.GenericDataLocation))
-    local = os.environ.get("LOCALAPPDATA")
-    if local:
-        folder = Path(local)
-    folder = folder / "Microsoft/Windows/Fonts"
-    if "SF Pro Text" not in families or "SF Pro Display" not in families:
-        for file in folder.glob("SF*"):
-            name = file.stem.lower().replace(" ", "").replace("-", "")
-            if name.startswith(("sfprotext", "sfprodisplay")) and "italic" not in name and file.suffix.lower() in (".ttf", ".otf"):
-                families.update(QFontDatabase.applicationFontFamilies(QFontDatabase.addApplicationFont(str(file))))
-    def first(installed):
-        return next((font for font in installed if font in families), "Segoe UI")
-    body = first(("SF Pro Text", "SF Pro Display", "Inter"))
-    display = first(("SF Pro Display", "SF Pro Text", "Inter"))
-    return body, display
-
-
-@lru_cache(maxsize=20)
-def icon(name, color="#f5f5f5"):
-    pix = QPixmap(32, 32)
-    pix.fill(Qt.GlobalColor.transparent)
-    p = QPainter(pix)
-    p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    p.setPen(QPen(QColor(color), 2.1, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
-                  Qt.PenJoinStyle.RoundJoin))
-    if name in ("play", "next", "prev"):
-        if name == "prev":
-            p.translate(32, 0); p.scale(-1, 1)
-        for start in ((10,) if name == "play" else (4, 15)):
-            path = QPainterPath()
-            path.moveTo(start, 8)
-            path.quadTo(start, 7, start + 1, 7.5)
-            path.lineTo(start + 13, 15)
-            path.quadTo(start + 14.5, 16, start + 13, 17)
-            path.lineTo(start + 1, 24.5)
-            path.quadTo(start, 25, start, 24)
-            path.closeSubpath()
-            p.fillPath(path, QColor(color))
-    elif name == "pause":
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(color))
-        for x in (8, 18):
-            p.drawRoundedRect(x, 7, 6, 18, 1.5, 1.5)
-    elif name == "more":
-        for x in (9, 16, 23):
-            p.drawEllipse(x - 1, 15, 2, 2)
-    elif name == "pin":
-        p.drawRoundedRect(10, 6, 12, 12, 3, 3); p.drawLine(16, 18, 16, 26)
-    elif name == "close":
-        p.drawLine(10, 10, 22, 22); p.drawLine(22, 10, 10, 22)
-    elif name == "send":
-        p.drawRoundedRect(5, 8, 22, 17, 4, 4)
-        p.drawLine(16, 22, 16, 12); p.drawLine(16, 12, 12, 16); p.drawLine(16, 12, 20, 16)
-    elif name == "music":
-        p.drawLine(14, 7, 14, 23); p.drawLine(14, 7, 25, 5)
-        p.drawLine(25, 5, 25, 20); p.drawLine(14, 12, 25, 10)
-        p.setBrush(QColor(color)); p.drawEllipse(7, 21, 7, 5); p.drawEllipse(18, 18, 7, 5)
-    elif name == "reset":
-        p.drawArc(7, 7, 18, 18, 40 * 16, 290 * 16)
-        p.drawLine(23, 5, 23, 12); p.drawLine(23, 12, 17, 12)
-    else:
-        p.setBrush(QColor("#101113")); p.drawRoundedRect(2, 8, 28, 16, 8, 8)
-        p.setBrush(QColor("#9be5bf")); p.setPen(Qt.PenStyle.NoPen); p.drawEllipse(8, 13, 6, 6)
-        p.setPen(QPen(QColor("#f5f5f5"), 2)); p.drawLine(18, 16, 24, 16)
-    p.end()
-    return QIcon(pix)
-
-
-def label(text="", kind="", wrap=False):
-    w = QLabel(text)
-    w.setTextFormat(Qt.TextFormat.PlainText)
-    if kind:
-        w.setObjectName(kind)
-    w.setWordWrap(wrap)
-    return w
-
-
-def button(text, callback, primary=False):
-    w = QPushButton(text)
-    w.setAccessibleName(text)
-    if primary:
-        w.setObjectName("primary")
-    w.clicked.connect(callback)
-    return w
+_MESSAGE_SECONDS = 4
+_NOTHING = {"title": "", "artist": "", "playing": False, "available": False}
+_HOTKEY_HIDE = 0x5341
+_HOTKEY_OPEN = 0x5342
+_BAR_COLOURS = (("White", "#ffffff"), ("Mint", "#55e6a5"), ("Blue", "#80c7ff"), ("Amber", "#ffd166"),
+                ("Pink", "#ff819b"), ("Lilac", "#c3abff"))
 
 
 class Hotkeys(QAbstractNativeEventFilter):
-    def __init__(self, island):
+    """Ctrl+Alt+D hides or shows the Island, Ctrl+Alt+Space opens it."""
+
+    def __init__(self, island: "Island"):
         super().__init__()
-        self.island = island
+        self._island = island
 
     def nativeEventFilter(self, event_type, message):
-        if event_type in (b"windows_generic_MSG", b"windows_dispatcher_MSG"):
-            msg = wintypes.MSG.from_address(int(message))
-            if msg.message == 0x312:
-                if msg.wParam == 0x5341:
-                    self.island.manual_toggle()
-                elif msg.wParam == 0x5342:
-                    self.island.user_hidden = False
-                    self.island.show()
-                    self.island.pinned = True
-                    self.island.expand(True)
-                    self.island.activateWindow()
-                return True, 0
-        return False, 0
+        if event_type not in (b"windows_generic_MSG", b"windows_dispatcher_MSG"):
+            return False, 0
+        note = wintypes.MSG.from_address(int(message))
+        if note.message != 0x312:
+            return False, 0
+        if note.wParam == _HOTKEY_HIDE:
+            self._island.toggle_hidden()
+        elif note.wParam == _HOTKEY_OPEN:
+            self._island.pinned = True
+            self._island.reveal()
+        return True, 0
 
 
-class MotionTabs(QTabBar):
-    def __init__(self, parent=None):
+class DropChoice(QWidget):
+    """Shown while files are dragged over the Island: which page gets them?
+    The side under the files grows towards them."""
+
+    _LEAN = 0.09
+
+    def __init__(self, pages: List[QWidget]):
+        super().__init__()
+        self._pages = pages
+        self._notes = {"Send": "to another device", "Convert": "to another format"}
+        self.chosen = 0
+        self._motion = Motion(self, self.update)
+        for number in range(len(pages)):
+            self._motion.add(f"size {number}", 1.0 if number == 0 else 0.0, 0.38, 0.62, 0.003)
+        self.resize(WIDTH, DROP_HEIGHT)
+
+    def point_at(self, x: float) -> None:
+        chosen = min(len(self._pages) - 1, max(0, int(x * len(self._pages) / self.width())))
+        if chosen == self.chosen:
+            return
+        self.chosen = chosen
+        for number in range(len(self._pages)):
+            self._motion.go(f"size {number}", 1.0 if number == chosen else 0.0)
+
+    def page(self) -> QWidget:
+        return self._pages[self.chosen]
+
+    def paintEvent(self, _event) -> None:
+        painter = painter_for(self)
+        gap = 10
+        room = self.width() - gap * (len(self._pages) + 1)
+        x = float(gap)
+        for number, page in enumerate(self._pages):
+            strength = self._motion[f"size {number}"]
+            share = 1 / len(self._pages)
+            if len(self._pages) > 1:
+                share += self._LEAN * (2 * strength - 1)
+            width = room * share
+            area = QRectF(x, gap, width, self.height() - 2 * gap)
+            x += width + gap
+            painter.fillPath(look.smooth_rect(area, 30), blend(QColor(theme.tile), QColor(theme.accent), max(0.0, min(1.0, strength))))
+            side = 36 + 10 * strength
+            middle = area.y() + 56
+            picture = icons.pixmap(page.symbol, theme.text, 48, 2.0)
+            painter.drawPixmap(QRectF(area.center().x() - side / 2, middle - side / 2, side, side), picture, QRectF(picture.rect()))
+            painter.setPen(QColor(theme.text))
+            painter.setFont(look.font(16, look.MEDIUM))
+            painter.drawText(QRectF(area.x(), middle + 29, width, 22), Qt.AlignmentFlag.AlignCenter, page.word)
+            painter.setPen(QColor(theme.text if number == self.chosen else theme.soft))
+            painter.setFont(look.font(12))
+            painter.drawText(QRectF(area.x(), middle + 52, width, 18), Qt.AlignmentFlag.AlignCenter, self._notes[page.word])
+
+
+class PageSlide(QWidget):
+    """One page leaves to the side while the next one comes in."""
+
+    _WAY = 46
+
+    def __init__(self, parent: QWidget, on_end):
         super().__init__(parent)
-        self._indicator = QRect()
-        self.accent = ACCENTS[0]
-        self.motion = QPropertyAnimation(self, b"indicator", self)
-        self.motion.setDuration(180 if native.animations_enabled() else 0)
-        self.motion.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self.currentChanged.connect(self.move_indicator)
+        self._old: Optional[QPixmap] = None
+        self._new: Optional[QPixmap] = None
+        self._direction = 1
+        self._on_end = on_end
+        self._motion = Motion(self, self.update, self._end)
+        self._motion.add("way", 1.0, 0.36, 0.9, 0.004)
+        self.hide()
 
-    @pyqtProperty(QRect)
-    def indicator(self):
-        return self._indicator
+    def start(self, old: QPixmap, new: QPixmap, direction: int) -> None:
+        self._old = old
+        self._new = new
+        self._direction = direction
+        self._motion.springs["way"].jump(0.0)
+        # As high as the higher page: the panel is still growing while the pages move.
+        ratio = new.devicePixelRatio()
+        self.setGeometry(0, 0, WIDTH, round(max(old.height(), new.height()) / ratio))
+        self.show()
+        self.raise_()
+        self._motion.go("way", 1.0)
 
-    @indicator.setter
-    def indicator(self, rect):
-        self._indicator = rect
-        self.update()
+    def _end(self) -> None:
+        self._old = None
+        self._new = None
+        self.hide()
+        self._on_end()
 
-    def selected_rect(self):
-        rect = self.tabRect(max(0, self.currentIndex()))
-        return rect.adjusted(4, 6, -4, -6)
+    def paintEvent(self, _event) -> None:
+        if self._old is None or self._new is None:
+            return
+        painter = painter_for(self)
+        way = self._motion["way"]
+        painter.setOpacity(max(0.0, 1 - 2.4 * way))
+        painter.drawPixmap(QPointF(-self._direction * self._WAY * way, 0), self._old)
+        painter.setOpacity(max(0.0, min(1.0, 1.5 * way - 0.3)))
+        painter.drawPixmap(QPointF(self._direction * self._WAY * (1 - way), 0), self._new)
 
-    def move_indicator(self, *_):
-        self.motion.stop()
-        self.motion.setStartValue(self._indicator if self._indicator.isValid() else self.selected_rect())
-        self.motion.setEndValue(self.selected_rect())
-        self.motion.start()
 
-    def resizeEvent(self, event):
-        self.indicator = self.selected_rect()
-        super().resizeEvent(event)
+class Message(QWidget):
+    """A short note over the title while the panel is open, so no button is covered."""
 
-    def paintEvent(self, event):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(self.accent))
-        radius = self._indicator.height() / 2
-        p.drawRoundedRect(self._indicator, radius, radius)
-        p.setFont(self.font())
-        hover = self.tabAt(self.mapFromGlobal(QCursor.pos())) if self.underMouse() else -1
-        for index in range(self.count()):
-            p.setPen(QColor("#f5f5f5" if index == hover else "#aab2be"))
-            p.drawText(self.tabRect(index), Qt.AlignmentFlag.AlignCenter, self.tabText(index))
-        # Dark text follows the moving fill, keeping contrast throughout the transition.
-        pill = QPainterPath()
-        pill.addRoundedRect(float(self._indicator.x()), float(self._indicator.y()),
-                            float(self._indicator.width()), float(self._indicator.height()), radius, radius)
-        p.save()
-        p.setClipPath(pill)
-        p.setPen(QColor("#0c1016"))
-        for index in range(self.count()):
-            p.drawText(self.tabRect(index), Qt.AlignmentFlag.AlignCenter, self.tabText(index))
-        p.restore()
-        if self.hasFocus():
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.setPen(QPen(QColor("#0c1016"), 1))
-            p.drawRoundedRect(self._indicator.adjusted(2, 2, -2, -2), radius - 2, radius - 2)
+    def __init__(self, parent: QWidget):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self._text = ""
+        self.hide()
+
+    def show_text(self, text: str) -> None:
+        metrics = look.QFontMetrics(look.font(13, look.MEDIUM))
+        self._text = metrics.elidedText(text, Qt.TextElideMode.ElideRight, WIDTH - 146)
+        self.resize(metrics.horizontalAdvance(self._text) + 34, 34)
+        self.setAccessibleName(text)
+        self.show()
+        self.raise_()
+
+    def paintEvent(self, _event) -> None:
+        painter = painter_for(self)
+        painter.setPen(QPen(QColor(theme.pressed), 1))
+        painter.setBrush(QColor(theme.hover))
+        painter.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 16.5, 16.5)
+        painter.setPen(QColor(theme.text))
+        painter.setFont(look.font(13, look.MEDIUM))
+        painter.drawText(QRectF(self.rect()), Qt.AlignmentFlag.AlignCenter, self._text)
 
 
 class Island(QWidget):
-    def __init__(self, store=None, smoke=False):
-        super().__init__()
+    """The window. It has four shapes: line, pill, open and drop.
+
+    `body` is the black shape inside the window. A second activity floats
+    beside it as a bubble, so the window can be wider than the body.
+    """
+
+    def __init__(self, store: Optional[Store] = None, smoke: bool = False):
+        super().__init__(None, (
+            Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool
+            | Qt.WindowType.NoDropShadowWindowHint))
         self.smoke = smoke
+        self.is_ready = False
         self.store = store or Store()
-        self.focus = FocusTimer()
         self.pinned = self.store.data["pinned"]
-        self.expanded = False
         self.user_hidden = False
         self.fullscreen_hidden = False
         self.menu_open = False
-        self.files = []
-        self.media = {"title": "", "artist": "", "playing": False, "available": False}
+        self.is_dragging = False
+        self.is_open = False
+        self.media = dict(_NOTHING)
+        self.cover: Optional[QPixmap] = None
         self.audio = native.Volume()
         self.localsend = find_localsend(self.store.data["localsend"])
         self.downloads = native.downloads_folder()
-        self.net_previous = (time.monotonic(), psutil.net_io_counters())
-        self.toast_until = 0
-        self.last_power = None
+        self.last_power: Optional[bool] = None
         self.last_volume = None
-        self.header_symbol = None
-        self.toast_text = ""
-        self.last_stats = 0
-        self.cpu_temperature = None
-        self.gpu_data = {}
+        self.message_ends = 0.0
+        self.next_audio_try = 0.0
+        self.body = QRectF(0, 0, *LINE)
+        self.bubble = QRectF()
         self.glass_applied = False
+
         self.setWindowTitle("Sandzh Island")
-        self.setWindowIcon(icon("island"))
-        self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool)
+        self.setWindowIcon(app_icon())
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setAcceptDrops(True)
-        self.setMinimumSize(80, 8)
-        self.resize(286, 48)
-        body, display = interface_fonts()
-        QApplication.instance().setFont(QFont(body, 10))
-        self.theme = STYLE.replace("BODY_FONT", body).replace("DISPLAY_FONT", display)
-        self.setStyleSheet(self.theme)
-        # The top-level surface owns its geometry. A top-level Qt layout would
-        # propagate wrapped tab-page height hints into HWND minimum tracking.
-        self.shell = QFrame(self)
-        self.shell.setObjectName("shell")
-        self.shell.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
-        self.layout = QVBoxLayout(self.shell)
-        self.layout.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
-        self.layout.setContentsMargins(22, 0, 22, 6)
-        self.layout.setSpacing(0)
-        self.header = QWidget()
-        self.header.setFixedHeight(42)
-        row = QHBoxLayout(self.header)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(10)
-        self.dot = label()
-        self.dot.setFixedSize(26, 26)
-        self.dot.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.summary = SingleLine("Sandzh Island", "activityTitle")
-        self.summary.setToolTip("Hover to open · click to pin")
-        self.clock_label = label("", "compactValue")
-        row.addWidget(self.dot)
-        row.addWidget(self.summary, 1)
-        row.addWidget(self.clock_label)
-        self.more = QPushButton()
-        self.more.setObjectName("icon")
-        self.more.setFixedSize(28, 28)
-        self.more.setIcon(icon("more"))
-        self.more.setAccessibleName("Sandzh Island settings")
-        self.more.setToolTip("Settings")
-        self.more.clicked.connect(self.open_menu)
-        row.addWidget(self.more)
-        self.layout.addWidget(self.header)
-        self.tabs = QTabWidget()
-        self.tabs.setTabBar(MotionTabs(self.tabs))
-        self.tabs.setDocumentMode(True)
-        self.tabs.tabBar().setDrawBase(False)
-        self.tabs.setTabPosition(QTabWidget.TabPosition.South)
-        self.tabs.setAccessibleName("Activity panel")
-        self.tabs.setMinimumSize(0, 0)
-        self.tabs.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
-        self.layout.addWidget(self.tabs, 1)
-        self.build_overview()
-        self.build_media()
-        self.build_focus()
-        self.build_transfer()
-        self.build_tasks()
-        self.tab_fade = QPropertyAnimation(self)
-        self.tab_fade.setPropertyName(b"opacity")
-        self.tab_fade.setDuration(150 if native.animations_enabled() else 0)
-        self.tab_fade.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self.tab_fade.finished.connect(self.finish_tab_fade)
-        self.page_effects = []
-        for index in range(self.tabs.count()):
-            effect = QGraphicsOpacityEffect(self.tabs.widget(index))
-            self.tabs.widget(index).setGraphicsEffect(effect)
-            effect.setOpacity(1)
-            effect.setEnabled(False)
-            self.page_effects.append(effect)
-        self.tabs.hide()
-        self.animation = QPropertyAnimation(self, b"geometry", self)
-        self.animation.setEasingCurve(QEasingCurve.Type.OutQuint)
-        self.animation.setDuration(300 if native.animations_enabled() else 0)
-        self.animation.finished.connect(self.animation_finished)
-        self.hover_timer = QTimer(self)
-        self.hover_timer.setSingleShot(True)
-        self.hover_timer.setInterval(140)
-        self.hover_timer.timeout.connect(lambda: self.expand(True))
-        self.leave_timer = QTimer(self)
-        self.leave_timer.setSingleShot(True)
-        self.leave_timer.setInterval(650)
-        self.leave_timer.timeout.connect(self.try_collapse)
-        self.tray = QSystemTrayIcon(icon("island"), self)
-        self.tray.setToolTip("Sandzh Island · Ctrl+Alt+Space")
-        self.tray_menu = QMenu(self)
+        self.setMouseTracking(True)
+        QApplication.instance().setFont(look.font(13))
+        self.setStyleSheet(look.stylesheet(theme))
+        self.shadow = Shadow()
+        self.bubble_shadow = Shadow()
+
+        self.live = Live(self)
+        self._build_motion()
+        self._build_content()
+        self._build_timers()
+        self._build_tray()
+        self._build_helpers()
+        self._watch_screens()
+        self._register_hotkeys()
+        QApplication.clipboard().dataChanged.connect(self._clipboard_changed)
+
+        self.is_ready = True
+        self.reposition()
+        self.refresh()
+        if self.pinned:
+            self.expand(True)
+
+    # -------------------------------------------------------------- structure
+
+    def _build_content(self) -> None:
+        self.content = QWidget(self)
+        self.viewport = QWidget(self.content)
+        self.overview = OverviewPage(self)
+        self.media_page = MediaPage(self)
+        self.focus = FocusPage(self)
+        self.send = SendPage(self)
+        self.convert = ConvertPage(self) if find_converter() else None
+        self.tasks = TasksPage(self)
+        candidates = (self.overview, self.media_page, self.focus, self.send, self.convert, self.tasks)
+        self.pages = [page for page in candidates if page is not None]
+        for page in self.pages:
+            page.setParent(self.viewport)
+            page.setVisible(page is self.overview)
+        self.page = self.overview
+        self.slide = PageSlide(self.viewport, self._show_real_page)
+
+        self.tab_bar = TabBar([(page.symbol, page.word) for page in self.pages])
+        QApplication.instance().focusChanged.connect(self._focus_moved)
+        self.tab_bar.setParent(self.content)
+        self.tab_bar.chosen.connect(lambda number: self.show_page(self.pages[number]))
+        self.pin_button = RoundButton("pin", "Keep open", lambda: self.set_pinned(not self.pinned), 30, 17, theme.tile)
+        self.more_button = RoundButton("more", "Settings", self._open_menu_at_button, 30, 17, theme.tile)
+        for button in (self.pin_button, self.more_button):
+            button.setParent(self.content)
+        self.message = Message(self.content)
+        self.content.hide()
+
+        self.drop_choice = DropChoice([page for page in (self.send, self.convert) if page is not None])
+        self.drop_choice.setParent(self)
+        self.drop_choice.hide()
+
+    def _build_motion(self) -> None:
+        self._picture: Optional[QPixmap] = None
+        self._shape = "line"
+        self._scene: Scene = self.live.clock()
+        self._old_scene: Optional[Scene] = None
+        self._second: Optional[Scene] = None
+        self._is_touched = False
+        self.motion = Motion(self, self._frame, self._settle)
+        self.motion.add("width", LINE[0], rest=0.15)
+        self.motion.add("height", LINE[1], rest=0.15)
+        self.motion.add("top", 0, rest=0.15)
+        # 0 closed, 1 open.
+        self.motion.add("open", 0.0, 0.34, 1.0, 0.002)
+        # 1 is the plain line at the edge.
+        self.motion.add("line", 1.0, 0.20, 1.0, 0.002)
+        # 0: the bubble is inside the pill, 1: it floats beside it.
+        self.motion.add("apart", 0.0, 0.52, 0.66, 0.002)
+        # 0 shows the scene before, 1 the present one.
+        self.motion.add("swap", 1.0, 0.40, 0.78, 0.002)
+
+    def _build_timers(self) -> None:
+        self.hover_timer = self._timer(140, self._hovered, once=True)
+        self.leave_timer = self._timer(650, self._try_collapse, once=True)
+        self.drag_timer = self._timer(350, self._end_drag, once=True)
+        self.sensor_timer = self._timer(10_000, self._ask_for_temperature)
+        self.refresh_timer = self._timer(1000, self.refresh)
+        self.download_timer = self._timer(15_000, self._count_downloads)
+        self.event_timer = self._timer(100, self.show_activity, once=True)
+        # The volume keys should answer at once.
+        self.volume_timer = self._timer(80, self._read_volume)
+        self.refresh_timer.start()
+        self.download_timer.start()
+        self.volume_timer.start()
+
+    def _timer(self, interval: int, action, once: bool = False) -> QTimer:
+        timer = QTimer(self)
+        timer.setInterval(interval)
+        timer.setSingleShot(once)
+        timer.timeout.connect(action)
+        return timer
+
+    def _build_tray(self) -> None:
+        self.tray = QSystemTrayIcon(app_icon(), self)
+        self.tray.setToolTip("Sandzh Island (Ctrl+Alt+Space)")
+        self.tray_menu = look.menu(self)
         self.tray_menu.addAction("Open Sandzh Island", self.reveal)
         self.tray_menu.addAction("Settings", self.open_menu)
         self.tray_menu.addSeparator()
         self.tray_menu.addAction("Quit", self.quit)
         self.tray.setContextMenu(self.tray_menu)
-        self.tray.activated.connect(lambda reason: self.reveal() if reason == QSystemTrayIcon.ActivationReason.Trigger else None)
-        if not smoke:
+        self.tray.activated.connect(self._tray_clicked)
+        if not self.smoke:
             self.tray.show()
+
+    def _tray_clicked(self, reason) -> None:
+        if reason == QSystemTrayIcon.ActivationReason.Trigger:
+            self.reveal()
+
+    def _build_helpers(self) -> None:
         self.media_process = QProcess(self)
-        self.media_process.readyReadStandardOutput.connect(self.read_media)
-        self.media_buffer = b""
-        self.media_process.finished.connect(self.media_stopped)
+        self.media_process.setProgram(str(ROOT / "MediaBridge.exe"))
+        self.media_process.readyReadStandardOutput.connect(self._read_media)
+        self.media_process.finished.connect(self._media_stopped)
+        self._media_rest = b""
         self.sensor_worker = SensorWorker(self)
-        self.sensor_worker.sample.connect(self.sensor_sample)
-        if not smoke:
+        self.sensor_worker.sample.connect(self._show_gpu)
+        if not self.smoke:
+            self.media_process.start()
             self.sensor_worker.start()
-        self.tabs.currentChanged.connect(self.tab_changed)
-        self.sensor_timer = QTimer(self)
-        self.sensor_timer.setInterval(10000)
-        self.sensor_timer.timeout.connect(self.request_cpu_temperature)
-        if not smoke:
-            self.start_media()
-        self.refresh_timer = QTimer(self)
-        self.refresh_timer.setInterval(1000)
-        self.refresh_timer.timeout.connect(self.refresh)
-        self.refresh_timer.start()
-        self.download_timer = QTimer(self)
-        self.download_timer.setInterval(15000)
-        self.download_timer.timeout.connect(self.scan_downloads)
-        self.download_timer.start()
-        self.screens = QApplication.instance().screens()
-        app = QApplication.instance()
-        app.screenAdded.connect(self.screens_changed)
-        app.screenRemoved.connect(self.screens_changed)
-        for screen in self.screens:
-            screen.availableGeometryChanged.connect(self.reposition)
+
+    def _watch_screens(self) -> None:
+        self._screens = []
         self.screen_name = self.store.data["screen"]
+        app = QApplication.instance()
+        app.screenAdded.connect(self._screens_changed)
+        app.screenRemoved.connect(self._screens_changed)
+        self._screens_changed()
+
+    def _screens_changed(self, *_) -> None:
+        for screen in QApplication.screens():
+            if screen not in self._screens:
+                screen.availableGeometryChanged.connect(self.reposition)
+        self._screens = QApplication.screens()
         self.reposition()
-        self.apply_material()
-        self.hotkeys = Hotkeys(self)
-        app.installNativeEventFilter(self.hotkeys)
-        self.registered_hotkeys = []
-        if not smoke:
-            for identifier, key in ((0x5341, 0x44), (0x5342, 0x20)):
-                if native.user32.RegisterHotKey(None, identifier, 0x4003, key):
-                    self.registered_hotkeys.append(identifier)
-            if len(self.registered_hotkeys) != 2:
-                self.notify("Some shortcuts are in use by another app. Use the tray icon.")
-        QApplication.clipboard().dataChanged.connect(self.clipboard_changed)
-        psutil.cpu_percent(None)
-        self.refresh()
-        self.scan_downloads()
-        if self.pinned:
-            self.expand(True)
 
-    def page(self, title):
-        page = QWidget()
-        page.setMinimumSize(0, 0)
-        page.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Ignored)
-        layout = QVBoxLayout(page)
-        layout.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
-        layout.setContentsMargins(4, 16, 4, 2)
-        layout.setSpacing(8)
-        self.tabs.addTab(page, title)
-        return layout
+    def _register_hotkeys(self) -> None:
+        self._hotkeys = Hotkeys(self)
+        QApplication.instance().installNativeEventFilter(self._hotkeys)
+        self._registered = []
+        if self.smoke:
+            return
+        for identifier, key in ((_HOTKEY_HIDE, 0x44), (_HOTKEY_OPEN, 0x20)):
+            if native.user32.RegisterHotKey(None, identifier, 0x4003, key):
+                self._registered.append(identifier)
+        if len(self._registered) < 2:
+            self.notify("A shortcut is used by another program", "warning")
 
-    def build_overview(self):
-        layout = self.page("Overview")
-        layout.setSpacing(6)
-        layout.setContentsMargins(0, 6, 0, 2)
-        top = QHBoxLayout()
-        time_group = QVBoxLayout()
-        time_group.setSpacing(0)
-        self.desktop_clock = label("", "time")
-        self.date_label = label("", "muted")
-        time_group.addWidget(self.desktop_clock)
-        time_group.addWidget(self.date_label)
-        power = QGridLayout()
-        power.setHorizontalSpacing(6)
-        power.setVerticalSpacing(0)
-        self.battery_glyph = BatteryGlyph()
-        self.battery_label = label()
-        self.battery_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        self.power_source = label("", "muted")
-        self.power_source.setAlignment(Qt.AlignmentFlag.AlignRight)
-        power.addWidget(self.battery_glyph, 0, 0, Qt.AlignmentFlag.AlignVCenter)
-        power.addWidget(self.battery_label, 0, 1)
-        power.addWidget(self.power_source, 1, 0, 1, 2)
-        top.addLayout(time_group, 1)
-        top.addLayout(power)
-        layout.addLayout(top)
-        self.metrics = {}
-        metrics_row = QHBoxLayout()
-        metrics_row.setSpacing(8)
-        for name, accent in zip(("CPU", "GPU", "RAM"), (ACCENTS[0], ACCENTS[3], ACCENTS[4])):
-            value = label("—", "metric")
-            bar = ActivityDial(label(name, "caption"), value, accent, 98)
-            metrics_row.addWidget(bar, 1)
-            self.metrics[name] = value, bar
-        layout.addLayout(metrics_row)
-        hardware_card = QFrame()
-        hardware_card.setObjectName("inset")
-        hardware = QGridLayout(hardware_card)
-        hardware.setContentsMargins(15, 6, 14, 7)
-        hardware.setHorizontalSpacing(14)
-        hardware.setVerticalSpacing(0)
-        self.gpu_temperature_value = label("—", "reading")
-        self.gpu_temperature_value.setStyleSheet("QLabel#reading { font-size: 23px; color: #ffad43; }")
-        self.cpu_temperature_value = label("—", "reading")
-        self.cpu_temperature_value.setStyleSheet("QLabel#reading { font-size: 23px; }")
-        self.gpu_clock_value = label("—", "reading")
-        self.gpu_clock_value.setStyleSheet("QLabel#reading { font-size: 16px; }")
-        self.cpu_clock_value = label("—", "reading")
-        self.cpu_clock_value.setStyleSheet("QLabel#reading { font-size: 16px; }")
-        for column, (name, reading, clock) in enumerate((("CPU", self.cpu_temperature_value, self.cpu_clock_value), ("GPU", self.gpu_temperature_value, self.gpu_clock_value))):
-            pair = QHBoxLayout()
-            pair.setSpacing(8)
-            pair.addWidget(reading)
-            pair.addWidget(label(f"{name} temp", "muted"))
-            pair.addStretch()
-            hardware.addLayout(pair, 0, column)
-            hardware.addWidget(clock, 1, column)
-        layout.addWidget(hardware_card)
-        self.clock_stats = label("CPU clock — · GPU —", "muted")
-        self.thermal_stats = label("CPU temp — · GPU —", "muted")
-        self.clock_stats.hide()
-        self.thermal_stats.hide()
-        self.thermal_stats.setToolTip("CPU temperature unavailable.\nRun LibreHardwareMonitor or OpenHardwareMonitor.")
-        self.cpu_temperature_value.setToolTip(self.thermal_stats.toolTip())
-        self.gpu_name = SingleLine("GPU sensors run while this panel is open.", "muted")
-        self.gpu_name.setToolTip("NVIDIA NVML: readings directly from the driver. Paused while this panel is closed.")
-        layout.addWidget(self.gpu_name)
-        self.network_label = SingleLine("", "muted")
-        self.download_label = label("Checking downloads…", "muted")
-        layout.addWidget(self.network_label)
-        self.download_label.hide()
-        row = QHBoxLayout()
-        row.setSpacing(8)
-        projects = Path("S:/Code") if Path("S:/Code").is_dir() else Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation))
-        row.addWidget(button("S:\\Code" if projects == Path("S:/Code") else "Documents", lambda: self.open_path(projects)))
-        self.download_button = button("Downloads", lambda: self.open_path(self.downloads))
-        row.addWidget(self.download_button)
-        row.addWidget(button("System", lambda: os.startfile("ms-settings:")))
-        layout.addLayout(row)
+    # ------------------------------------------------------------------ shape
 
-    def build_media(self):
-        layout = self.page("Media")
-        layout.setContentsMargins(0, 8, 0, 0)
-        layout.setSpacing(12)
-        meta = QHBoxLayout()
-        self.music_tile = symbol_tile("music", ACCENTS[1], 64, artwork=True)
-        self.music_placeholder = self.music_tile.pixmap()
-        self.cover = None
-        meta.setSpacing(14)
-        title_group = QVBoxLayout()
-        title_group.setSpacing(4)
-        self.media_title = SingleLine("No media playing", "heading")
-        self.artist = SingleLine("", "muted")
-        title_group.addStretch()
-        title_group.addWidget(self.media_title)
-        title_group.addWidget(self.artist)
-        title_group.addStretch()
-        meta.addWidget(self.music_tile)
-        meta.addLayout(title_group, 1)
-        layout.addLayout(meta)
-        self.timeline_row = QWidget()
-        times = QHBoxLayout(self.timeline_row)
-        times.setContentsMargins(0, 0, 0, 0)
-        self.elapsed_label = label("", "caption")
-        self.remaining_label = label("", "caption")
-        self.timeline = QProgressBar()
-        self.timeline.setObjectName("timeline")
-        self.timeline.setAccessibleName("Playback position")
-        self.timeline.setTextVisible(False)
-        self.timeline.setRange(0, 1000)
-        self.timeline.setFixedHeight(5)
-        times.addWidget(self.elapsed_label)
-        times.addWidget(self.timeline, 1)
-        times.addWidget(self.remaining_label)
-        layout.addWidget(self.timeline_row)
-        row = QHBoxLayout()
-        row.setSpacing(22)
-        row.addStretch()
-        self.media_buttons = []
-        for name, key, hint in (("prev", 0xB1, "Previous track"), ("play", 0xB3, "Play or pause"), ("next", 0xB0, "Next track")):
-            w = QPushButton()
-            w.setIcon(icon(name, "#141015" if name == "play" else "#f5f7fa"))
-            w.setIconSize(QSize(32, 32))
-            w.setObjectName("play" if name == "play" else "transport")
-            w.setFixedSize(56, 56); w.setToolTip(hint); w.setAccessibleName(hint)
-            w.clicked.connect(lambda checked=False, k=key: native.media_key(k))
-            row.addWidget(w); self.media_buttons.append(w)
-        row.addStretch()
-        layout.addLayout(row)
-        self.volume_label = label("System volume", "muted")
-        layout.addWidget(self.volume_label)
-        self.volume = QSlider(Qt.Orientation.Horizontal)
-        self.volume.setRange(0, 100)
-        self.volume.setAccessibleName("System volume")
-        self.volume.valueChanged.connect(self.audio.set)
-        layout.addWidget(self.volume)
-        self.volume.setToolTip("Controls the active Windows audio device.")
-
-    def build_focus(self):
-        layout = self.page("Focus")
-        layout.setContentsMargins(0, 8, 0, 0)
-        layout.setSpacing(10)
-        title = QHBoxLayout()
-        self.focus_state = label("Ready", "caption")
-        title.addWidget(label("Session length", "muted"))
-        title.addStretch()
-        self.duration = QComboBox()
-        for minutes in (5, 15, 25, 45, 60):
-            self.duration.addItem(f"{minutes} min", minutes)
-        self.duration.setCurrentIndex(2)
-        self.duration.setAccessibleName("Focus duration")
-        self.duration.currentIndexChanged.connect(lambda: self.focus.reset(self.duration.currentData()))
-        title.addWidget(self.duration)
-        layout.addLayout(title)
-        self.timer_label = label("25:00", "timer")
-        self.focus_progress = ActivityDial(self.focus_state, self.timer_label, ACCENTS[2], 148)
-        self.focus_progress.setAccessibleName("Focus time remaining")
-        layout.addWidget(self.focus_progress)
-        row = QHBoxLayout()
-        row.addStretch()
-        self.focus_button = button("Start focus", self.toggle_focus, True)
-        self.focus_button.setMinimumWidth(148)
-        row.addWidget(self.focus_button)
-        reset = QPushButton()
-        reset.setIcon(icon("reset"))
-        reset.setFixedSize(52, 38)
-        reset.setAccessibleName("Reset timer")
-        reset.setToolTip("Reset timer")
-        reset.clicked.connect(self.reset_focus)
-        row.addWidget(reset)
-        row.addStretch()
-        layout.addLayout(row)
-
-    def build_transfer(self):
-        layout = self.page("Send")
-        layout.setContentsMargins(0, 10, 0, 0)
-        head = QHBoxLayout()
-        mark = symbol_tile("share", ACCENTS[3], 48)
-        head.addWidget(mark)
-        names = QVBoxLayout()
-        names.setSpacing(2)
-        names.addWidget(label("LocalSend", "heading"))
-        self.localsend_label = label("Ready to send" if self.localsend else "Choose LocalSend in settings.", "muted")
-        names.addWidget(self.localsend_label)
-        head.addLayout(names, 1)
-        self.file_count = label("0", "reading")
-        self.file_count.setStyleSheet("QLabel#reading { font-size: 32px; color: #80c7ff; }")
-        head.addWidget(self.file_count)
-        layout.addLayout(head)
-        self.drop_target = button("Drop files here", self.choose_files)
-        self.drop_target.setIcon(symbol("share", ACCENTS[3]))
-        self.drop_target.setIconSize(QSize(40, 40))
-        self.drop_target.setStyleSheet("QPushButton { background: rgba(60,130,235,24); color: #a7d3ff; border: 1px dashed #34485e; border-radius: 18px; } QPushButton:hover, QPushButton:focus { border-color: #6ab8ff; }")
-        self.drop_target.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        layout.addWidget(self.drop_target, 1)
-        self.file_list = QListWidget()
-        self.file_list.setAccessibleName("Files to open in LocalSend")
-        self.file_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        layout.addWidget(self.file_list, 1)
-        self.transfer_status = label("No files selected.", "muted", True)
-        layout.addWidget(self.transfer_status)
-        row = QHBoxLayout()
-        row.addWidget(button("Choose files", self.choose_files))
-        row.addWidget(button("Folder", self.choose_folder))
-        row.addWidget(button("Clear", self.clear_files))
-        layout.addLayout(row)
-        self.send_button = button("Continue in LocalSend", self.send_files, True)
-        layout.addWidget(self.send_button)
-        self.update_files()
-
-    def build_tasks(self):
-        layout = self.page("Tasks")
-        layout.setContentsMargins(0, 10, 0, 0)
-        head = QHBoxLayout()
-        head.addWidget(symbol_tile("tasks", ACCENTS[4], 43))
-        head.addWidget(label("Today", "heading"))
-        self.task_count = label("", "muted")
-        self.task_count.setStyleSheet("color: #c3abff; font-size: 13px;")
-        head.addStretch()
-        head.addWidget(self.task_count)
-        layout.addLayout(head)
-        self.tasks_empty = label("No reminders yet", "muted")
-        self.tasks_empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.tasks_empty.setStyleSheet("QLabel { background: rgba(166,125,231,17); border-radius: 16px; color: #c3b4d3; }")
-        layout.addWidget(self.tasks_empty, 1)
-        self.task_list = QListWidget()
-        self.task_list.setAccessibleName("Task list; press Space to mark complete")
-        self.task_list.itemChanged.connect(self.save_tasks)
-        layout.addWidget(self.task_list, 1)
-        for task in self.store.data["tasks"]:
-            self.add_task_item(task["text"], task["done"])
-        self.update_task_count()
-        self.task_entry = QLineEdit()
-        self.task_entry.setPlaceholderText("Add a task, then press Enter")
-        self.task_entry.setAccessibleName("New task")
-        self.task_entry.setMaxLength(200)
-        self.task_entry.returnPressed.connect(self.add_task)
-        layout.addWidget(self.task_entry)
-        layout.addWidget(button("Delete selected task", self.remove_task))
-        self.task_list.setToolTip("Double-click a task to edit it.")
-
-    def save(self):
-        try:
-            self.store.save()
-        except OSError:
-            self.notify("Settings could not be saved. Check the app data folder permissions.")
-
-    def add_task_item(self, text, done=False):
-        self.task_list.blockSignals(True)
-        item = QListWidgetItem(text)
-        item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEditable)
-        item.setCheckState(Qt.CheckState.Checked if done else Qt.CheckState.Unchecked)
-        self.task_list.addItem(item)
-        self.task_list.blockSignals(False)
-
-    def add_task(self):
-        text = self.task_entry.text().strip()
-        if text and self.task_list.count() < 100:
-            self.add_task_item(text)
-            self.task_entry.clear()
-            self.save_tasks()
-
-    def remove_task(self):
-        row = self.task_list.currentRow()
-        if row >= 0:
-            self.task_list.takeItem(row)
-            self.save_tasks()
-
-    def save_tasks(self, *_):
-        self.store.data["tasks"] = [{"text": self.task_list.item(i).text()[:200],
-                                     "done": self.task_list.item(i).checkState() == Qt.CheckState.Checked}
-                                    for i in range(self.task_list.count())]
-        self.save()
-        self.update_task_count()
-
-    def update_task_count(self):
-        total = self.task_list.count()
-        done = sum(self.task_list.item(i).checkState() == Qt.CheckState.Checked for i in range(total))
-        self.task_count.setText(f"{done}/{total} done" if total else "")
-        self.tasks_empty.setVisible(not total)
-        self.task_list.setVisible(bool(total))
+    def shape(self) -> str:
+        if self.is_dragging:
+            return "drop"
+        if self.is_open:
+            return "open"
+        scene = self.live.scene()
+        if not self.store.data["edge_bar"]:
+            return "pill"
+        is_welcome = scene.is_live and (self.store.data["activities"] or scene.is_urgent)
+        return "pill" if is_welcome else "line"
 
     def screen_target(self):
-        return next((s for s in QApplication.screens() if s.name() == self.screen_name), QApplication.primaryScreen())
-
-    def target_rect(self, expanded=None):
-        expanded = self.expanded if expanded is None else expanded
-        g = self.screen_target().availableGeometry()
-        edge = not expanded and self.store.data["edge_bar"]
-        width = min(456 if expanded else 112 if edge else 286, g.width())
-        height = min(PAGE_HEIGHTS[self.tabs.currentIndex()] if expanded else 8 if edge else 48, g.height())
-        y = g.top() if edge else min(g.top() + self.store.data["offset"], g.bottom() - height + 1)
-        return QRect(g.center().x() - width // 2, y, width, height)
-
-    def reposition(self, *_):
-        self.animation.stop()
-        self.setGeometry(self.target_rect())
-        self.animation_finished()
-
-    def screens_changed(self, *_):
         for screen in QApplication.screens():
-            if screen not in self.screens:
-                screen.availableGeometryChanged.connect(self.reposition)
-        self.screens = QApplication.screens()
-        self.reposition()
+            if screen.name() == self.screen_name:
+                return screen
+        return QApplication.primaryScreen()
 
-    def expand(self, expanded):
-        if expanded == self.expanded:
+    def target_size(self, shape: Optional[str] = None) -> Tuple[int, int]:
+        shape = shape or self.shape()
+        if shape == "line":
+            return LINE
+        if shape == "drop":
+            return WIDTH, DROP_HEIGHT
+        if shape == "open":
+            height = self.page.wanted_height() + TabBar.HEIGHT
+            return WIDTH, min(height, self.screen_target().availableGeometry().height())
+        scene = self.live.scene()
+        # Even numbers, so the pill rests exactly on the pixels.
+        return 2 * round(scene.width / 2), round(scene.height)
+
+    def target_rect(self) -> QRect:
+        """Where the body rests, in the coordinates of the screen."""
+        shape = self.shape()
+        width, height = self.target_size(shape)
+        area = self.screen_target().availableGeometry()
+        return QRect(area.x() + (area.width() - width) // 2, self._target_top(shape, height), width, height)
+
+    def _target_top(self, shape: str, height: int) -> int:
+        area = self.screen_target().availableGeometry()
+        if shape == "line":
+            return area.top()
+        return min(area.top() + self.store.data["offset"], area.bottom() - height + 1)
+
+    def expand(self, is_open: bool) -> None:
+        if is_open == self.is_open:
             return
-        self.expanded = expanded
-        self.shell.show()
-        self.header.setVisible(expanded or not self.store.data["edge_bar"])
-        if expanded:
-            self.tabs.show()
-        else:
-            self.tabs.hide()
-        self.animation.stop()
-        self.animation.setDuration((300 if expanded else 220) if native.animations_enabled() else 0)
-        self.animation.setEasingCurve(QEasingCurve.Type.OutQuint if expanded else QEasingCurve.Type.InOutCubic)
-        self.animation.setStartValue(self.geometry())
-        self.animation.setEndValue(self.target_rect())
-        self.animation.start()
-        self.update_sensor_activity()
-        if expanded:
-            self.last_stats = 0
+        self.is_open = is_open
+        self._is_touched = False
+        self._sensors_changed()
+        if is_open:
+            self.overview.wake()
             self.refresh()
-            self.scan_downloads()
+            self._count_downloads()
+        else:
+            self.message.hide()
+        self._follow()
 
-    def animation_finished(self):
-        self.layout.setContentsMargins(22 if self.expanded else 16, 0, 22 if self.expanded else 16, 6 if self.expanded else 0)
-        edge = not self.expanded and self.store.data["edge_bar"]
-        self.shell.setVisible(not edge)
-        self.header.setVisible(not edge)
-        self.more.setVisible(self.expanded)
-        self.update_activity_header()
-        self.apply_material()
-        self.layout.activate()
-        self.shell.setGeometry(self.rect())
-        self.tabs.updateGeometry()
+    def _follow(self) -> None:
+        """Gives the springs their goals for the present state."""
+        shape = self.shape()
+        self._follow_scene(shape)
+        width, height = self.target_size(shape)
+        top = self._target_top(shape, height)
+        if self._is_touched and shape == "pill":
+            # It leans towards the pointer before it opens.
+            width += 14
+            height += 4
+        is_large = shape in ("open", "drop")
+        was_large = self._shape in ("open", "drop")
+        if shape != self._shape:
+            self._change_pictures(shape)
+        if is_large and not was_large:
+            timing = ((0.40, 0.70), (0.50, 0.68))
+        elif was_large and not is_large:
+            timing = ((0.40, 0.72), (0.34, 0.84))
+        elif is_large:
+            timing = ((0.40, 0.80), (0.42, 0.78))
+        else:
+            # Width and height arrive at different times: the drop stretches, then settles.
+            timing = ((0.44, 0.60), (0.36, 0.64))
+        self._shape = shape
+        self.motion.go("width", width, *timing[0])
+        self.motion.go("height", height, *timing[1])
+        self.motion.go("top", top, 0.40, 0.80)
+        self.motion.go("open", 1.0 if is_large else 0.0, 0.34 if is_large else 0.20)
+        self.motion.go("line", 1.0 if shape == "line" else 0.0)
+        self._watch_sound()
+
+    def _follow_scene(self, shape: str) -> None:
+        scene = self.live.scene()
+        if scene.key != self._scene.key:
+            self._old_scene = self._scene
+            self.motion.springs["swap"].jump(0.0)
+            self.motion.go("swap", 1.0)
+        self._scene = scene
+        second = self.live.second() if shape == "pill" else None
+        if second is not None:
+            self._second = second
+        self.motion.go("apart", 1.0 if second is not None else 0.0)
+
+    def _change_pictures(self, shape: str) -> None:
+        """A picture stands in for the controls while the window moves."""
+        is_large = shape in ("open", "drop")
+        if is_large:
+            self._picture = self._take_picture(shape)
+        elif self._shape in ("open", "drop"):
+            self._picture = self._take_picture(self._shape)
+        self.content.hide()
+        self.drop_choice.hide()
+        if is_large and self._shape in ("open", "drop"):
+            self.motion.springs["open"].value = min(self.motion["open"], 0.55)
+
+    def _take_picture(self, shape: str) -> QPixmap:
+        if shape == "drop":
+            return self._picture_of(self.drop_choice)
+        self._place_content(WIDTH, self.target_size("open")[1])
+        return self._picture_of(self.content)
+
+    def _picture_of(self, widget: QWidget, size: Optional[QSize] = None) -> QPixmap:
+        ratio = self.devicePixelRatioF()
+        picture = QPixmap((size or widget.size()) * ratio)
+        picture.setDevicePixelRatio(ratio)
+        picture.fill(Qt.GlobalColor.transparent)
+        widget.render(picture, QPoint(), QRegion(), QWidget.RenderFlag.DrawChildren)
+        return picture
+
+    def _frame(self) -> None:
+        """Puts window, body and bubble where the springs are now."""
+        if not self.is_ready:
+            return
+        screen = self.screen_target()
+        area = screen.availableGeometry()
+        width = max(24.0, self.motion["width"])
+        height = max(4.0, self.motion["height"])
+        top = max(float(screen.geometry().top()), self.motion["top"])
+        body = QRectF(area.x() + (area.width() - width) / 2, top, width, height)
+        bubble = self._bubble_beside(body)
+        window = body.united(bubble).toAlignedRect() if not bubble.isEmpty() else body.toAlignedRect()
+        self.body = body.translated(-window.x(), -window.y())
+        self.bubble = bubble.translated(-window.x(), -window.y()) if not bubble.isEmpty() else QRectF()
+        if window != self.geometry():
+            self.setGeometry(window)
+        self._place_content(WIDTH, round(height))
+        self._move_shadow()
+        if self._shape in ("open", "drop") and self.motion["open"] >= 0.985:
+            self._show_real()
+        if self.store.data["glass"]:
+            self._cut_window()
         self.update()
 
-    def paintEvent(self, event):
-        if not self.expanded and self.store.data["edge_bar"] and self.height() <= 12:
-            painter = QPainter(self)
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            color = QColor(self.store.data["bar_color"])
-            color.setAlpha(230)
-            border = QColor(color)
-            border.setAlpha(150)
-            painter.setPen(QPen(border, 1))
-            painter.setBrush(color)
-            painter.drawRoundedRect(self.rect().adjusted(1, 0, -1, -1), 4, 4)
-        super().paintEvent(event)
+    def _bubble_beside(self, body: QRectF) -> QRectF:
+        apart = self.motion["apart"]
+        if apart < 0.02 or self._second is None:
+            return QRectF()
+        side = HEIGHT * max(0.4, min(1.1, 0.55 + 0.45 * apart))
+        x = body.right() - HEIGHT + apart * (HEIGHT + GAP) + (HEIGHT - side) / 2
+        middle = body.top() + min(body.height(), HEIGHT) / 2
+        return QRectF(x, middle - side / 2, side, side)
 
-    def resizeEvent(self, event):
-        if hasattr(self, "shell"):
-            self.shell.setGeometry(self.rect())
-        if hasattr(self, "store"):
-            ratio = self.devicePixelRatioF()
-            native.round_window(self.winId(), round(self.width() * ratio), round(self.height() * ratio),
-                                round(min(self.height() / 2, 38 if self.expanded else 24) * ratio))
-        super().resizeEvent(event)
+    def _show_real(self) -> None:
+        """Puts the working controls in the place of their picture."""
+        wanted = self.content if self._shape == "open" else self.drop_choice
+        if wanted.isHidden():
+            wanted.show()
+            self._picture = None
 
-    def apply_material(self):
-        edge = not self.expanded and self.store.data["edge_bar"]
-        self.glass_applied = native.glass_effect(self.winId(), self.store.data["glass"] and not edge)
-        material = self.store.data["glass"]
-        index = self.tabs.currentIndex()
-        signature = (material, index, self.expanded)
-        if getattr(self, "material_signature", None) != signature:
-            tint = "rgba(4,4,6,230)" if material else "#050506"
-            accent = ACCENTS[index]
-            self.tabs.tabBar().accent = accent
-            radius = 38 if self.expanded else 24
-            self.setStyleSheet(self.theme + f"\nQFrame#shell {{ background: {tint}; border-radius: {radius}px; }}\n"
-                              f"QPushButton#primary {{ background: {accent}; color: #0c1016; }}\n"
-                              "QTabBar::tab:selected { color: #0c1016; }\n"
-                              "QSlider::sub-page:horizontal { background: #f3f3f6; }")
-            self.material_signature = signature
+    def _settle(self) -> None:
+        self._picture = None
+        self._old_scene = None
+        if self.motion["apart"] < 0.02:
+            self._second = None
+        self._apply_material()
 
-    def tab_changed(self, index):
-        self.tab_fade.stop()
-        for effect in self.page_effects:
-            effect.setOpacity(1)
-            effect.setEnabled(False)
-        effect = self.page_effects[index]
-        effect.setEnabled(True)
-        self.tab_fade.setTargetObject(effect)
-        self.tab_fade.setStartValue(.85)
-        self.tab_fade.setEndValue(1.0)
-        self.tab_fade.start()
-        if self.expanded:
-            self.animation.stop()
-            self.animation.setDuration(240 if native.animations_enabled() else 0)
-            self.animation.setEasingCurve(QEasingCurve.Type.OutCubic)
-            self.animation.setStartValue(self.geometry())
-            self.animation.setEndValue(self.target_rect())
-            self.animation.start()
-        self.apply_material()
-        self.last_stats = 0
-        self.update_sensor_activity()
-        self.refresh()
-
-    def finish_tab_fade(self):
-        for effect in self.page_effects:
-            effect.setOpacity(1)
-            effect.setEnabled(False)
-
-    def update_sensor_activity(self):
-        if not hasattr(self, "sensor_worker"):
+    def reposition(self, *_) -> None:
+        """Takes the wanted shape at once."""
+        if not self.is_ready:
             return
-        active = self.expanded and self.tabs.currentIndex() == 0 and self.isVisible() and not self.user_hidden and not self.fullscreen_hidden
-        self.sensor_worker.set_active(active)
-        if active:
+        self._follow()
+        self.motion.finish()
+
+    def knock(self, width: float, height: float) -> None:
+        """A short push from inside. It shows that something has happened."""
+        if self.is_ready and self.shape() == "pill":
+            self.motion.push("width", width)
+            self.motion.push("height", height)
+
+    def _place_content(self, width: int, height: int) -> None:
+        left = round(self.body.center().x() - WIDTH / 2)
+        top = round(self.body.top())
+        self.content.setGeometry(left, top, WIDTH, height)
+        self.viewport.setGeometry(0, 0, WIDTH, max(0, height - TabBar.HEIGHT))
+        self.page.setGeometry(0, 0, WIDTH, self.page.wanted_height())
+        self.tab_bar.setGeometry(0, height - TabBar.HEIGHT, WIDTH, TabBar.HEIGHT)
+        self.pin_button.move(WIDTH - 16 - 30 - 8 - 30, 16)
+        self.more_button.move(WIDTH - 16 - 30, 16)
+        self.message.move(14, 14)
+        self.drop_choice.move(left, top)
+
+    def fit_page(self) -> None:
+        """A page calls this when its height may have changed."""
+        self._fit()
+        # Qt tells the outer layouts about new rows one round later.
+        look.later(self._fit)
+
+    def _fit(self) -> None:
+        if not self.is_ready or not self.is_open:
+            return
+        if self.target_size() != (self.motion.springs["width"].goal, self.motion.springs["height"].goal):
+            self._follow()
+        elif not self.motion.is_moving():
+            self._place_content(WIDTH, round(self.body.height()))
+
+    def show_page(self, page: QWidget) -> None:
+        if page is self.page:
+            return
+        old = self.page
+        is_seen = self.is_open and self.content.isVisible() and look.moves()
+        old_picture = self._picture_of(old) if is_seen else None
+        old.hide()
+        self.page = page
+        self.tab_bar.select(self.pages.index(page))
+        self.overview.wake()
+        self._sensors_changed()
+        self.refresh()
+        self._count_downloads()
+        page.setGeometry(0, 0, WIDTH, page.wanted_height())
+        if is_seen:
+            direction = 1 if self.pages.index(page) > self.pages.index(old) else -1
+            self.slide.start(old_picture, self._picture_of(page), direction)
+        else:
+            page.show()
+        if self.is_ready:
+            self._follow()
+
+    def _show_real_page(self) -> None:
+        self.page.show()
+        self.page.raise_()
+        self.fit_page()
+
+    # ---------------------------------------------------------------- drawing
+
+    def radius(self) -> float:
+        largest = 42 + (CORNER - 42) * self.motion["open"]
+        return min(self.body.height() / 2, largest)
+
+    def _cut_window(self) -> None:
+        shapes = [(self.body.x(), self.body.y(), self.body.width(), self.body.height(), self.radius())]
+        if not self.bubble.isEmpty():
+            shapes.append((self.bubble.x(), self.bubble.y(), self.bubble.width(), self.bubble.height(), self.bubble.width() / 2))
+        native.round_window(self.winId(), shapes, self.devicePixelRatioF())
+
+    def _move_shadow(self) -> None:
+        is_wanted = self.is_ready and self.isVisible() and self.motion["line"] < 0.5
+        corner = self.geometry().topLeft()
+        bodies = ((self.shadow, self.body, self.radius()), (self.bubble_shadow, self.bubble, self.bubble.width() / 2))
+        for shadow, body, radius in bodies:
+            is_shown = is_wanted and not body.isEmpty() and (shadow is self.shadow or self.motion["apart"] > 0.75)
+            if is_shown:
+                shadow.follow(body.toRect().translated(corner), radius)
+            if is_shown != shadow.isVisible():
+                shadow.setVisible(is_shown)
+                if is_shown:
+                    native.place_below(shadow.winId(), self.winId())
+
+    def _outline(self) -> QPainterPath:
+        """Body and bubble. While they part, a neck holds them together like a drop of water."""
+        outline = look.smooth_rect(self.body.adjusted(0.5, 0.5, -0.5, -0.5), self.radius())
+        if self.bubble.isEmpty():
+            return outline
+        circle = QPainterPath()
+        circle.addEllipse(self.bubble.adjusted(0.5, 0.5, -0.5, -0.5))
+        outline = outline.united(circle)
+        radius = min(self.body.height(), HEIGHT) / 2 - 0.5
+        end = QPointF(self.body.right() - radius - 0.5, self.bubble.center().y())
+        strength = max(0.0, 1 - self.motion["apart"]) ** 0.5
+        neck = look.neck(end, radius, self.bubble.center(), self.bubble.width() / 2 - 0.5, strength)
+        return outline if neck.isEmpty() else outline.united(neck)
+
+    def paintEvent(self, _event) -> None:
+        painter = painter_for(self)
+        line = max(0.0, min(1.0, self.motion["line"]))
+        if line >= 1 and self._shape == "line" and not self.motion.is_moving():
+            # Almost invisible, but the mouse finds it, also in the first row of the screen.
+            painter.fillRect(self.rect(), QColor(0, 0, 0, 1))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(look.mixed(self.store.data["bar_color"], 0.9))
+            painter.drawRoundedRect(QRectF(0, 1, self.width(), 5), 2.5, 2.5)
+            return
+
+        outline = self._outline()
+        ground = QColor(theme.ground)
+        if self.store.data["glass"]:
+            ground.setAlphaF(0.80)
+        # The color of the line is gone before the shape gets large, so nothing flashes.
+        tint = max(0.0, 1 - 5 * (1 - line))
+        painter.fillPath(outline, blend(ground, QColor(self.store.data["bar_color"]), tint))
+        painter.setPen(QPen(look.mixed("#ffffff", 0.11 * (1 - line)), 1))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawPath(outline)
+
+        opened = max(0.0, min(1.0, self.motion["open"]))
+        closed = max(0.0, 1 - 3.2 * opened) * max(0.0, 1 - 1.6 * line)
+        if closed > 0:
+            painter.save()
+            painter.setClipPath(outline)
+            self._draw_scenes(painter, closed)
+            painter.restore()
+        if self._picture is not None:
+            painter.setClipPath(outline)
+            painter.setOpacity(max(0.0, min(1.0, (opened - 0.28) / 0.6)))
+            scale = 0.84 + 0.16 * opened
+            painter.translate(self.body.center().x(), self.body.top())
+            painter.scale(scale, scale)
+            painter.drawPixmap(QPointF(-WIDTH / 2, 0), self._picture)
+
+    def _draw_scenes(self, painter, strength: float) -> None:
+        swap = self.motion["swap"]
+        if self._old_scene is not None and swap < 0.5:
+            self._draw_scene(painter, self._old_scene.draw, self.body, strength * (1 - 2 * swap), 1 - 0.3 * swap)
+        self._draw_scene(painter, self._scene.draw, self.body, strength * max(0.0, min(1.0, 1.7 * swap - 0.5)), 0.70 + 0.30 * swap)
+        if self._second is not None and not self.bubble.isEmpty():
+            apart = max(0.0, min(1.0, self.motion["apart"]))
+            self._draw_scene(painter, self._second.draw_small, self.bubble, strength * max(0.0, 2 * apart - 1), 1.0)
+
+    @staticmethod
+    def _draw_scene(painter, draw, area: QRectF, strength: float, scale: float) -> None:
+        if strength <= 0:
+            return
+        painter.save()
+        painter.setOpacity(strength)
+        if scale != 1.0:
+            painter.translate(area.center())
+            painter.scale(scale, scale)
+            painter.translate(-area.center())
+        draw(painter, area)
+        painter.restore()
+
+    # ----------------------------------------------------------------- events
+
+    def show_activity(self) -> None:
+        """Something in the closed Island may have changed."""
+        if not self.is_ready:
+            return
+        scene = self.live.scene()
+        self.setAccessibleDescription(scene.label)
+        event = self.live.event()
+        if event is not None:
+            self.event_timer.start(self.live.time_left())
+        if self.is_open or self.is_dragging:
+            self._watch_sound()
+            return
+        self._follow()
+        self.update()
+
+    def notify(self, text: str, symbol: str = "") -> None:
+        """A short note: over the title of the open panel, or in the pill."""
+        text = " ".join(text.split())
+        if self.is_ready and self.is_open:
+            self.message_ends = time.monotonic() + _MESSAGE_SECONDS
+            self.message.show_text(text)
+        elif self.is_ready:
+            self.live.message(text, symbol)
+
+    def conversion_ended(self, title: str, note: str, has_files: bool, has_errors: bool) -> None:
+        if self.is_open:
+            if self.page is not self.convert:
+                self.notify(title)
+            return
+        buttons = [Button("close", "Close", theme.soft, self.live.dismiss)]
+        if has_files:
+            buttons.insert(0, Button("folder", "Show in folder", theme.link, self.convert.show_folder))
+        symbol = "warning" if has_errors else "check"
+        self.live.alert(title, note, symbol, theme.orange if has_errors else theme.green, tuple(buttons), "Convert")
+
+    def _focus_ended(self) -> None:
+        if self.is_open:
+            self.notify("Focus is over. Time for a break.")
+            return
+        buttons = (Button("play", "Start again", theme.green, self.focus.start_again), Button("close", "Close", theme.soft, self.live.dismiss))
+        self.live.alert("Focus is over", "Time for a break.", "timer", theme.orange, buttons, "Focus")
+
+    def audio_level(self) -> float:
+        return self.audio.level()
+
+    def sound_moved(self) -> None:
+        if self.is_open:
+            self.media_page.wave.update()
+        else:
+            self.update()
+
+    def _watch_sound(self) -> None:
+        """The bars only listen while somebody can see them."""
+        is_playing = bool(self.media.get("playing")) and self.is_shown()
+        is_seen = self.page is self.media_page if self.is_open else self.shape() == "pill"
+        self.live.levels.listen(is_playing and is_seen)
+
+    def _apply_material(self) -> None:
+        """Glass is the blur of Windows behind the panel. It is off unless it was chosen."""
+        is_wanted = self.store.data["glass"] and self.shape() != "line"
+        if is_wanted or self.glass_applied:
+            self.glass_applied = native.glass_effect(self.winId(), is_wanted) and is_wanted
+        if self.store.data["glass"]:
+            self._cut_window()
+        else:
+            native.free_window(self.winId())
+
+    # ------------------------------------------------------------------ mouse
+
+    def enterEvent(self, event) -> None:
+        self.leave_timer.stop()
+        self.hover_timer.start()
+        self._is_touched = True
+        if self.shape() == "pill":
+            self._follow()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self.hover_timer.stop()
+        self.leave_timer.start()
+        self._is_touched = False
+        if self.shape() == "pill":
+            self._follow()
+        super().leaveEvent(event)
+
+    def _hovered(self) -> None:
+        if self.is_open or self.live.scene().buttons:
+            # The buttons of an alert must stay where they are.
+            return
+        self._open_scene(self.live.scene())
+        # The line is at the edge and the panel below it, so the mouse may be outside now.
+        self.leave_timer.start()
+
+    def _open_scene(self, scene: Scene) -> None:
+        """Opens the page that belongs to what the pill shows."""
+        if self.shape() == "pill" and scene.is_live:
+            for page in self.pages:
+                if page.word == scene.page:
+                    self.show_page(page)
+        self.expand(True)
+
+    def _is_near(self) -> bool:
+        """On the panel, or between the panel and the edge of the screen."""
+        area = self.target_rect()
+        area.setTop(self.screen_target().geometry().top())
+        return area.contains(QCursor.pos())
+
+    def _try_collapse(self) -> None:
+        if self.pinned or not self.is_open:
+            return
+        is_writing = isinstance(QApplication.focusWidget(), QLineEdit) and self.isActiveWindow()
+        is_busy = self.menu_open or is_writing or QApplication.activePopupWidget() is not None
+        if self._is_near() or is_busy:
+            if not self.underMouse():
+                self.leave_timer.start()
+            return
+        self.expand(False)
+
+    def _button_at(self, place: QPointF) -> Optional[Button]:
+        if self.is_open:
+            return None
+        for button in self.live.scene().buttons:
+            if button.place.contains(place):
+                return button
+        return None
+
+    def mouseMoveEvent(self, event) -> None:
+        is_on_button = self._button_at(event.position()) is not None
+        self.setCursor(Qt.CursorShape.PointingHandCursor if is_on_button else Qt.CursorShape.ArrowCursor)
+        super().mouseMoveEvent(event)
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.RightButton:
+            self.open_menu()
+        elif event.button() == Qt.MouseButton.LeftButton:
+            self._press(event.position())
+        super().mousePressEvent(event)
+
+    def _press(self, place: QPointF) -> None:
+        button = self._button_at(place)
+        if button is not None:
+            self.live.dismiss()
+            button.action()
+        elif self.is_open:
+            if place.y() < 48:
+                self.set_pinned(not self.pinned)
+        else:
+            is_bubble = self._second is not None and self.bubble.contains(place)
+            self._open_scene(self._second if is_bubble else self.live.scene())
+            self.set_pinned(True)
+
+    @staticmethod
+    def _focus_moved(_old: Optional[QWidget], now: Optional[QWidget]) -> None:
+        """Qt hands the focus on when its button goes away. Only a key may show the ring."""
+        is_control = isinstance(now, (QAbstractButton, QAbstractSlider))
+        if is_control and not native.focus_key_down():
+            now.clearFocus()
+
+    def keyPressEvent(self, event) -> None:
+        if event.key() == Qt.Key.Key_Escape:
+            self.set_pinned(False)
+            self.clearFocus()
+            return
+        super().keyPressEvent(event)
+
+    # ------------------------------------------------------------------ files
+
+    @staticmethod
+    def _files_of(event) -> List[str]:
+        return [url.toLocalFile() for url in event.mimeData().urls() if url.isLocalFile()]
+
+    def dragEnterEvent(self, event) -> None:
+        if not self._files_of(event):
+            return
+        event.acceptProposedAction()
+        self.drag_timer.stop()
+        self.leave_timer.stop()
+        self.hover_timer.stop()
+        if not self.is_dragging:
+            self.is_dragging = True
+            self._follow()
+        self._point_at(event)
+
+    def dragMoveEvent(self, event) -> None:
+        event.acceptProposedAction()
+        self._point_at(event)
+
+    def _point_at(self, event) -> None:
+        self.drop_choice.point_at(event.position().x() - self.body.center().x() + WIDTH / 2)
+
+    def dragLeaveEvent(self, _event) -> None:
+        self.drag_timer.start()
+
+    def _end_drag(self) -> None:
+        if not self.is_dragging:
+            return
+        if self._is_near() and QApplication.mouseButtons() != Qt.MouseButton.NoButton:
+            self.drag_timer.start()
+            return
+        self.is_dragging = False
+        self._follow()
+        self.leave_timer.start()
+
+    def dropEvent(self, event) -> None:
+        self._point_at(event)
+        event.acceptProposedAction()
+        files = self._files_of(event)
+        page = self.drop_choice.page()
+        self.drag_timer.stop()
+        self.is_dragging = False
+        self.show_page(page)
+        page.add(files)
+        self.is_open = True
+        self._sensors_changed()
+        self._follow()
+        # It swallows the files.
+        self.motion.push("width", -900)
+        self.motion.push("height", 700)
+
+    # ---------------------------------------------------------------- content
+
+    def refresh(self) -> None:
+        if not self.is_ready:
+            return
+        self.overview.show_time(datetime.now())
+        self._read_battery()
+        self._watch_timer()
+        if self.is_shown() and self.is_open:
+            self.page.refresh()
+            if self.page is self.media_page:
+                self.media_page.show_media(self.media)
+            self.fit_page()
+        if time.monotonic() >= self.message_ends and not self.message.isHidden():
+            self.message.hide()
+        self.show_activity()
+        self._watch_fullscreen()
+        self.refresh_timer.start(self._next_second())
+
+    def _next_second(self) -> int:
+        """Milliseconds until the running timer shows its next second, so it never skips one."""
+        if not self.focus.is_running():
+            return 1000
+        wait = round(1000 * (self.focus.timer.seconds_exactly() % 1)) + 12
+        return wait if wait > 200 else wait + 1000
+
+    def is_shown(self) -> bool:
+        return self.isVisible() and not self.user_hidden and not self.fullscreen_hidden
+
+    def _read_battery(self) -> None:
+        battery = psutil.sensors_battery()
+        self.overview.show_battery(battery)
+        if battery is None:
+            return
+        if self.last_power is not None and self.last_power != battery.power_plugged:
+            self.live.power(battery.percent, battery.power_plugged)
+        self.last_power = battery.power_plugged
+
+    def _watch_timer(self) -> None:
+        if self.focus.timer.completed():
+            self._focus_ended()
+            if not self.smoke:
+                self.tray.showMessage("Focus is over", "Time for a break.", app_icon())
+                QApplication.beep()
+        self.focus.show_timer()
+
+    def _read_volume(self) -> None:
+        if time.monotonic() > self.next_audio_try:
+            # Windows may play on another device by now, for example on headphones.
+            self.next_audio_try = time.monotonic() + 5
+            self.audio.close()
+            self.audio = native.Volume()
+        volume = self.audio.read()
+        self.media_page.show_volume(volume)
+        if volume is None:
+            return
+        has_changed = self.last_volume is not None and volume != self.last_volume
+        if has_changed and not self.is_open:
+            self.live.volume(*volume)
+        self.last_volume = volume
+
+    def _watch_fullscreen(self) -> None:
+        if self.smoke:
+            return
+        is_hidden = self.store.data["fullscreen_hide"] and native.fullscreen_on(native.native_monitor(self.winId()))
+        if is_hidden != self.fullscreen_hidden:
+            self.fullscreen_hidden = is_hidden
+            self.setVisible(not is_hidden and not self.user_hidden)
+
+    def _media_stopped(self, *_) -> None:
+        self.media = dict(_NOTHING)
+        self._show_cover(None)
+
+    def _read_media(self) -> None:
+        self._media_rest += bytes(self.media_process.readAllStandardOutput())
+        while b"\n" in self._media_rest:
+            line, self._media_rest = self._media_rest.split(b"\n", 1)
+            try:
+                value = json.loads(line.decode("utf-8-sig"))
+            except (ValueError, UnicodeError):
+                continue
+            if isinstance(value, dict):
+                self._take_media(value)
+
+    def _take_media(self, value: dict) -> None:
+        kind = value.get("type")
+        if kind == "cpu_temperature":
+            self.overview.cpu_temperature = value.get("value")
+            return
+        if kind == "playback":
+            self.media.update(playing=value.get("playing", False), timeline=value.get("timeline"))
+        else:
+            self._show_cover(album_cover(value.pop("artwork", None), 92, 2.0))
+            self.media = value
+        self.media_page.show_media(self.media)
+        if self.media.get("playing"):
+            self.live.song(self.media.get("title") or "", self.media.get("artist") or "")
+        self.show_activity()
+
+    def _show_cover(self, cover: Optional[QPixmap]) -> None:
+        self.cover = cover
+        self.live.cover_changed()
+        self.media_page.show_cover(cover)
+
+    def _sensors_changed(self) -> None:
+        """The sensors only work while somebody looks at them."""
+        if not self.is_ready:
+            return
+        is_active = self.is_open and self.page is self.overview and self.is_shown()
+        self.sensor_worker.set_active(is_active)
+        if is_active:
             self.sensor_timer.start()
-            self.request_cpu_temperature()
+            self._ask_for_temperature()
         else:
             self.sensor_timer.stop()
 
-    def request_cpu_temperature(self):
+    def _ask_for_temperature(self) -> None:
         if self.media_process.state() == QProcess.ProcessState.Running:
             self.media_process.write(b"sensors\n")
 
-    def sensor_sample(self, data):
-        self.gpu_data = data
-        self.render_hardware()
+    def _show_gpu(self, data: dict) -> None:
+        self.overview.gpu = data
+        self.overview.show_sensors()
 
-    def render_hardware(self):
-        gpu = self.gpu_data
-        value, bar = self.metrics["GPU"]
-        value.setText(f"{gpu['load']}%" if gpu.get("load") is not None else "—")
-        bar.setValue(gpu.get("load"))
-        name = gpu.get("name", "GPU sensor unavailable")
-        used, total = gpu.get("memory_used"), gpu.get("memory_total")
-        suffix = f" · VRAM {used / 2**30:.1f}/{total / 2**30:.0f} GB" if used is not None and total else ""
-        self.gpu_name.setText(name.replace("NVIDIA GeForce ", "") + suffix)
-        freq = getattr(self, "cpu_frequency", None)
-        cpu_clock = f"{freq / 1000:.2f} GHz" if freq else "—"
-        gpu_clock = f"{gpu['clock']} MHz" if gpu.get("clock") is not None else "—"
-        self.clock_stats.setText(f"CPU clock {cpu_clock}  ·  GPU {gpu_clock}")
-        self.cpu_clock_value.setText(cpu_clock)
-        self.gpu_clock_value.setText(gpu_clock)
-        self.clock_stats.setToolTip("CPU clock: reported by Windows, not effective per-core clock.\nGPU clock: NVIDIA NVML.")
-        cpu_temp = f"{self.cpu_temperature:.0f}°C" if self.cpu_temperature is not None else "unavailable"
-        gpu_temp = f"{gpu['temperature']}°C" if gpu.get("temperature") is not None else "—"
-        self.thermal_stats.setText(f"CPU temp {cpu_temp}  ·  GPU {gpu_temp}")
-        self.cpu_temperature_value.setText(f"{self.cpu_temperature:.0f}°" if self.cpu_temperature is not None else "—")
-        self.gpu_temperature_value.setText(f"{gpu['temperature']}°" if gpu.get("temperature") is not None else "—")
-        self.gpu_temperature_value.setToolTip(f"GPU temperature: {gpu_temp}\nSource: NVIDIA NVML")
-        self.cpu_clock_value.setToolTip(self.clock_stats.toolTip())
+    def _count_downloads(self) -> None:
+        if not self.is_open or self.page is not self.overview or not self.is_shown():
+            return
+        try:
+            count = sum(1 for file in self.downloads.iterdir() if file.suffix.lower() in (".crdownload", ".part", ".download"))
+        except OSError:
+            count = 0
+        self.overview.show_downloads(count)
 
-    def enterEvent(self, event):
-        self.leave_timer.stop()
-        self.hover_timer.start()
-        super().enterEvent(event)
-
-    def leaveEvent(self, event):
-        self.hover_timer.stop()
-        self.leave_timer.start()
-        super().leaveEvent(event)
-
-    def try_collapse(self):
-        editing = isinstance(QApplication.focusWidget(), QLineEdit) and self.isActiveWindow()
-        if not self.pinned and not self.menu_open and not editing and QApplication.activePopupWidget() is None and not self.geometry().contains(QCursor.pos()):
-            self.expand(False)
-
-    def mousePressEvent(self, event):
-        if event.button() == Qt.MouseButton.RightButton:
-            self.open_menu()
-        elif event.button() == Qt.MouseButton.LeftButton and event.position().y() < 48:
-            self.pinned = not self.pinned
-            self.store.data["pinned"] = self.pinned
-            self.save()
-            self.expand(self.pinned)
-        super().mousePressEvent(event)
-
-    def keyPressEvent(self, event):
-        if event.key() == Qt.Key.Key_Escape:
-            self.pinned = False
-            self.store.data["pinned"] = False
-            self.save()
-            self.expand(False)
-            self.clearFocus()
-        else:
-            super().keyPressEvent(event)
-
-    def reveal(self):
-        self.user_hidden = False
-        self.show()
-        self.expand(True)
-        self.activateWindow()
-        self.update_sensor_activity()
-
-    def showEvent(self, event):
-        super().showEvent(event)
-        QTimer.singleShot(0, self.update_sensor_activity)
-
-    def hideEvent(self, event):
-        super().hideEvent(event)
-        self.update_sensor_activity()
-
-    def manual_toggle(self):
-        self.user_hidden = not self.user_hidden
-        self.setVisible(not self.user_hidden and not self.fullscreen_hidden)
-        self.update_sensor_activity()
-
-    def notify(self, text):
-        self.toast_until = time.monotonic() + 5
-        self.toast_text = " ".join(text.split())
-        self.update_activity_header()
-
-    def update_activity_header(self):
-        index = self.tabs.currentIndex() if self.expanded else 0
-        detail = "" if self.expanded else self.desktop_clock.text()
-        compact_music = False
-        title = ACTIVITIES[index][1]
-        if time.monotonic() < self.toast_until:
-            title = self.toast_text
-        elif not self.expanded:
-            if self.focus.deadline is not None:
-                index, title, detail = 2, "Focus", self.timer_label.text()
-            elif self.media.get("playing"):
-                index, title, detail = 1, self.media.get("title") or "Now Playing", ""
-                compact_music = True
-        glyph = ACTIVITIES[index][0]
-        ratio = self.devicePixelRatioF()
-        key = (glyph, ratio, compact_music, self.cover.cacheKey() if compact_music and self.cover else 0)
-        if self.header_symbol != key:
-            if compact_music:
-                art = self.cover or self.music_placeholder
-                pixels = round(24 * ratio)
-                small = art.scaled(pixels, pixels, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
-                small.setDevicePixelRatio(ratio)
-                self.dot.setPixmap(small)
-            else:
-                self.dot.setPixmap(symbol(glyph, ACCENTS[index]).pixmap(QSize(23, 23), ratio))
-            self.header_symbol = key
-        self.summary.setText(title)
-        if compact_music:
-            if self.clock_label.pixmap().isNull():
-                self.clock_label.setPixmap(symbol("wave", ACCENTS[1]).pixmap(QSize(20, 20), ratio))
-        else:
-            self.clock_label.setText(detail)
-        self.clock_label.setVisible(bool(detail) or compact_music)
-
-    def refresh(self):
-        now = datetime.now()
-        self.desktop_clock.setText(now.strftime("%H:%M"))
-        day = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"][now.weekday()]
-        month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][now.month - 1]
-        self.date_label.setText(f"{day}, {now.day:02d} {month}")
-        stamp = time.monotonic()
-        if self.expanded and self.isVisible() and not self.user_hidden and not self.fullscreen_hidden and self.tabs.currentIndex() == 0 and stamp - self.last_stats >= 2:
-            self.last_stats = stamp
-            cpu = psutil.cpu_percent(None)
-            memory = psutil.virtual_memory()
-            self.metrics["CPU"][0].setText(f"{cpu:.0f}%")
-            self.metrics["CPU"][1].setValue(round(cpu))
-            self.metrics["RAM"][0].setText(f"{memory.percent:.0f}%")
-            self.metrics["RAM"][0].setToolTip(f"{memory.used / 2**30:.1f} / {memory.total / 2**30:.1f} GB RAM")
-            self.metrics["RAM"][1].setValue(round(memory.percent))
-            frequency = psutil.cpu_freq()
-            self.cpu_frequency = frequency.current if frequency else None
-            self.render_hardware()
-            previous_time, previous_io = self.net_previous
-            io = psutil.net_io_counters()
-            elapsed = max(.1, stamp - previous_time)
-            down = max(0, io.bytes_recv - previous_io.bytes_recv) / elapsed / 1024
-            up = max(0, io.bytes_sent - previous_io.bytes_sent) / elapsed / 1024
-            self.network_label.setText(f"Network    ↓ {down:.0f} KB/s     ↑ {up:.0f} KB/s")
-            self.net_previous = stamp, io
-        battery = psutil.sensors_battery()
-        power_text = "Unavailable"
-        power_source = "Battery"
-        if battery:
-            power_text = f"{battery.percent:.0f}%"
-            power_source = "Plugged in" if battery.power_plugged else "On battery"
-            if self.last_power is not None and self.last_power != battery.power_plugged:
-                self.notify(f"{power_source} · {power_text}")
-            self.last_power = battery.power_plugged
-        self.power_source.setText(power_source)
-        self.battery_glyph.setVisible(battery is not None)
-        self.battery_glyph.set_charge(battery.percent if battery else None, battery.power_plugged if battery else False)
-        self.battery_label.setText(power_text)
-        if self.focus.completed():
-            self.notify("Focus session complete. Time for a break.")
-            self.tray.showMessage("Focus complete", "Time for a break.") if not self.smoke else None
-            QApplication.beep()
-        seconds = self.focus.seconds()
-        timer_text = f"{seconds // 60:02d}:{seconds % 60:02d}"
-        self.timer_label.setText(timer_text)
-        self.focus_progress.setValue(round(seconds / self.focus.duration * 100))
-        self.focus_state.setText("Focusing" if self.focus.deadline is not None else "Complete" if seconds == 0 else "Paused" if seconds < self.focus.duration else "Ready")
-        self.focus_button.setText("Pause" if self.focus.deadline is not None else "Start focus" if seconds == self.focus.duration else "Resume")
-        self.focus_button.setIcon(icon("pause" if self.focus.deadline is not None else "play", "#15100a"))
-        self.duration.setEnabled(self.focus.deadline is None and seconds == self.focus.duration)
-        self.media_title.setText(self.media.get("title") or "No media playing")
-        if self.expanded and self.tabs.currentIndex() == 1:
-            timeline = self.media.get("timeline")
-            self.timeline_row.setVisible(bool(timeline and timeline["duration"] > 0))
-            if timeline and timeline["duration"] > 0:
-                duration = timeline["duration"]
-                position = timeline["position"]
-                if self.media.get("playing") and timeline["updated"] > 0:
-                    position += max(0, time.time() - timeline["updated"]) * timeline["rate"]
-                position = max(0, min(duration, position))
-                self.timeline.setValue(round(1000 * position / duration))
-                elapsed, remaining = int(position), int(duration - position)
-                self.elapsed_label.setText(f"{elapsed // 60}:{elapsed % 60:02d}")
-                self.remaining_label.setText(f"−{remaining // 60}:{remaining % 60:02d}")
-        self.artist.setText(self.media.get("artist") or ("Windows media session" if self.media.get("title") else "Play music or video in a Windows app."))
-        self.media_buttons[1].setIcon(icon("pause" if self.media.get("playing") else "play", "#141015"))
-        volume = self.audio.read()
-        if volume is None and int(stamp) % 5 == 0:
-            self.audio.close(); self.audio = native.Volume()
-        self.volume.setEnabled(volume is not None)
-        if volume:
-            value, muted = volume
-            self.volume_label.setText(f"System volume   {value}%" + (" · Muted" if muted else ""))
-            if not self.volume.isSliderDown():
-                self.volume.blockSignals(True); self.volume.setValue(value); self.volume.blockSignals(False)
-            if self.last_volume is not None and volume != self.last_volume and not self.volume.isSliderDown():
-                self.notify(self.volume_label.text())
-            self.last_volume = volume
-        else:
-            self.volume_label.setText("Audio device unavailable")
-        self.update_activity_header()
-        if not self.smoke:
-            hidden = self.store.data["fullscreen_hide"] and native.fullscreen_on(native.native_monitor(self.winId()))
-            if hidden != self.fullscreen_hidden:
-                self.fullscreen_hidden = hidden
-                self.setVisible(not hidden and not self.user_hidden)
-                self.update_sensor_activity()
-
-    def toggle_focus(self):
-        self.focus.pause() if self.focus.deadline is not None else self.focus.start()
-        self.refresh()
-
-    def reset_focus(self):
-        self.focus.reset(self.duration.currentData())
-        self.refresh()
-
-    def start_media(self):
-        self.media_process.setProgram(str(ROOT / "MediaBridge.exe"))
-        self.media_process.setArguments([])
-        self.media_process.start()
-
-    def media_stopped(self, *_):
-        self.media = {"title": "", "artist": "", "playing": False, "available": False}
-        self.cover = None
-        self.music_tile.setPixmap(self.music_placeholder)
-
-    def read_media(self):
-        self.media_buffer += bytes(self.media_process.readAllStandardOutput())
-        while b"\n" in self.media_buffer:
-            line, self.media_buffer = self.media_buffer.split(b"\n", 1)
-            try:
-                value = json.loads(line.decode("utf-8-sig"))
-                if isinstance(value, dict):
-                    if value.get("type") == "cpu_temperature":
-                        self.cpu_temperature = value.get("value")
-                        self.render_hardware()
-                    elif value.get("type") == "playback":
-                        self.media.update(playing=value["playing"], timeline=value["timeline"])
-                    else:
-                        self.cover = album_cover(value.pop("artwork", None), 64, self.devicePixelRatioF())
-                        self.music_tile.setPixmap(self.cover or self.music_placeholder)
-                        self.media = value
-            except (ValueError, UnicodeError):
-                pass
-
-    def clipboard_changed(self):
+    def _clipboard_changed(self) -> None:
         if not self.store.data["clipboard"]:
             return
         data = QApplication.clipboard().mimeData()
-        if data and data.hasText():
-            self.notify("Copied: " + " ".join(data.text().split())[:180])
-        elif data and data.hasImage():
-            self.notify("Image copied to clipboard")
-        elif data and data.hasUrls():
-            self.notify(f"{len(data.urls())} files copied")
-
-    def scan_downloads(self):
-        if not self.expanded or self.tabs.currentIndex() != 0 or self.user_hidden or self.fullscreen_hidden:
+        if data is None:
             return
-        try:
-            active = [p for p in self.downloads.iterdir() if p.suffix.lower() in (".crdownload", ".part", ".download")]
-            self.download_label.setText(f"{len(active)} browser downloads in progress" if active else "No active browser downloads")
-            self.download_label.setToolTip("Checks .crdownload, .part and .download files in Downloads. Progress percentages are unavailable.")
-            self.download_button.setText(f"Downloads · {len(active)}" if active else "Downloads")
-            self.download_button.setToolTip(self.download_label.text())
-        except OSError:
-            self.download_label.setText("Downloads folder could not be read")
+        if data.hasUrls():
+            count = len(data.urls())
+            self._show_copied("1 file copied" if count == 1 else f"{count} files copied", "document")
+        elif data.hasText() and data.text().strip():
+            self._show_copied(data.text()[:180], "check")
+        elif data.hasImage():
+            self._show_copied("Picture copied", "picture")
 
-    def open_path(self, path):
+    def _show_copied(self, text: str, symbol: str) -> None:
+        """Shorter than other notes, because it happens all the time."""
+        if self.is_open:
+            self.notify(text)
+        else:
+            self.live.message(" ".join(text.split()), symbol, seconds=1.8)
+
+    def open_path(self, path: Path) -> None:
         try:
             os.startfile(str(path))
         except OSError:
-            self.notify("Folder unavailable: " + str(path))
+            self.notify(f"{path} cannot be opened", "warning")
 
-    def choose_files(self):
-        self.menu_open = True
-        paths, _ = QFileDialog.getOpenFileNames(self, "Choose files for LocalSend")
-        self.menu_open = False
-        self.add_files(paths)
+    # ----------------------------------------------------------- show and hide
 
-    def choose_folder(self):
-        self.menu_open = True
-        path = QFileDialog.getExistingDirectory(self, "Choose a folder for LocalSend")
-        self.menu_open = False
-        if path:
-            self.add_files([path])
-
-    def add_files(self, paths):
-        for path in paths:
-            p = Path(path)
-            if p.exists() and str(p.resolve()) not in self.files:
-                self.files.append(str(p.resolve()))
-        self.update_files()
-
-    def update_files(self):
-        self.file_list.clear()
-        for path in self.files:
-            item = QListWidgetItem(Path(path).name)
-            item.setToolTip(path)
-            self.file_list.addItem(item)
-        self.file_list.setVisible(bool(self.files))
-        self.drop_target.setVisible(not self.files)
-        count = len(self.files)
-        self.transfer_status.setText(f"{count} {'item' if count == 1 else 'items'} ready. Choose a device in LocalSend." if count else "Files and folders are supported.")
-        self.file_count.setText(str(len(self.files)))
-        self.send_button.setEnabled(bool(self.files) and bool(self.localsend))
-
-    def clear_files(self):
-        self.files.clear()
-        self.update_files()
-
-    def send_files(self):
-        try:
-            handoff(self.localsend, self.files)
-            self.transfer_status.setText("Opened in LocalSend. Choose the receiving device there.")
-            self.notify("Choose a recipient in LocalSend")
-        except (OSError, ValueError) as exc:
-            self.transfer_status.setText(str(exc))
-
-    def dragEnterEvent(self, event):
-        if event.mimeData().hasUrls() and any(u.isLocalFile() for u in event.mimeData().urls()):
-            event.acceptProposedAction()
-            self.tabs.setCurrentIndex(3)
-            self.expand(True)
-            self.leave_timer.stop()
-            self.transfer_status.setText("Drop to add files to the LocalSend queue.")
-
-    def dragMoveEvent(self, event):
-        if event.mimeData().hasUrls():
-            event.acceptProposedAction()
-
-    def dropEvent(self, event):
-        self.add_files([u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()])
-        event.acceptProposedAction()
-        self.tabs.setCurrentIndex(3)
-        self.pinned = True
+    def reveal(self) -> None:
+        self.user_hidden = False
+        self.show()
+        self._show_pin()
         self.expand(True)
+        self.activateWindow()
 
-    def open_menu(self):
-        menu = QMenu(self)
-        pin = menu.addAction("Pin panel")
-        pin.setCheckable(True); pin.setChecked(self.pinned)
-        pin.triggered.connect(self.set_pinned)
-        screens = menu.addMenu("Monitor")
-        for screen in QApplication.screens():
-            g = screen.geometry()
-            action = screens.addAction(f"{screen.name()} · {g.width()}×{g.height()}")
-            action.setCheckable(True); action.setChecked(screen == self.screen_target())
-            action.triggered.connect(lambda checked=False, name=screen.name(): self.set_screen(name))
-        spacing = menu.addMenu("Distance from top")
-        for offset in (0, 14, 32, 64):
-            action = spacing.addAction(f"{offset} px")
-            action.triggered.connect(lambda checked=False, value=offset: self.set_offset(value))
-        for key, text in (("edge_bar", "Collapse to a top edge line"), ("glass", "Glassmorphism · Windows blur"),
-                          ("fullscreen_hide", "Hide during fullscreen"), ("clipboard", "Clipboard preview (no history)")):
-            action = menu.addAction(text)
-            action.setCheckable(True); action.setChecked(self.store.data[key])
-            action.triggered.connect(lambda value, k=key: self.set_option(k, value))
-        colors = menu.addMenu("Edge bar color")
-        for name, color in (("White (default)", "#ffffff"), ("Mint", "#55e6a5"), ("Blue", "#80c7ff"),
-                            ("Amber", "#ffd166"), ("Pink", "#ff819b"), ("Lilac", "#c3abff")):
-            action = colors.addAction(name)
-            action.setCheckable(True)
-            action.setChecked(self.store.data["bar_color"].lower() == color)
-            action.triggered.connect(lambda checked=False, value=color: self.set_bar_color(value))
-        colors.addAction("Custom…", self.choose_bar_color)
-        startup = menu.addAction("Run at Windows sign-in")
-        startup.setCheckable(True); startup.setChecked(native.startup_enabled())
-        startup.triggered.connect(self.toggle_startup)
-        menu.addSeparator()
-        menu.addAction("Open LocalSend", self.open_localsend)
-        menu.addAction("Choose LocalSend location…", self.locate_localsend)
-        menu.addAction("Open project folder", lambda: self.open_path(Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).parent))
-        menu.addAction("Hide · Ctrl+Alt+D", self.manual_toggle)
-        menu.addAction("Quit", self.quit)
+    def toggle_hidden(self) -> None:
+        self.user_hidden = not self.user_hidden
+        self.setVisible(not self.user_hidden and not self.fullscreen_hidden)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        look.later(self._sensors_changed)
+        look.later(self._move_shadow)
+        look.later(self._watch_sound)
+
+    def hideEvent(self, event) -> None:
+        super().hideEvent(event)
+        self._sensors_changed()
+        self._move_shadow()
+        self._watch_sound()
+
+    # --------------------------------------------------------------- settings
+
+    @contextmanager
+    def staying_open(self):
+        """The panel does not close while another window asks something."""
         self.menu_open = True
-        menu.exec(self.mapToGlobal(self.more.geometry().bottomLeft()))
-        self.menu_open = False
+        try:
+            yield
+        finally:
+            self.menu_open = False
+            self.leave_timer.start()
 
-    def set_pinned(self, value):
-        self.pinned = value
-        self.store.data["pinned"] = value
+    def save(self) -> None:
+        try:
+            self.store.save()
+        except OSError:
+            self.notify("The settings could not be saved", "warning")
+
+    def _open_menu_at_button(self) -> None:
+        button = self.more_button
+        self.open_menu(button.mapToGlobal(QPoint(0, button.height() + 6)))
+
+    def open_menu(self, place: Optional[QPoint] = None) -> None:
+        with self.staying_open():
+            self._make_menu().exec(place or QCursor.pos())
+
+    def _make_menu(self):
+        menu = look.menu(self)
+        self._add_switch(menu, "Keep Open", self.pinned, self.set_pinned)
+        screens = look.menu(menu)
+        screens.setTitle("Screen")
+        for screen in QApplication.screens():
+            size = screen.geometry()
+            title = f"{screen.name()} ({size.width()} × {size.height()})"
+            self._add_switch(screens, title, screen is self.screen_target(), lambda _on, name=screen.name(): self.set_screen(name))
+        menu.addMenu(screens)
+        distances = look.menu(menu)
+        distances.setTitle("Distance from Top")
+        for offset in (0, 14, 32, 64):
+            self._add_switch(distances, f"{offset} px", offset == self.store.data["offset"], lambda _on, offset=offset: self.set_offset(offset))
+        menu.addMenu(distances)
+        menu.addSeparator()
+        for key, title in (("edge_bar", "Collapse to a Line"), ("activities", "Show Live Activities"), ("glass", "Blurred Background"),
+                           ("fullscreen_hide", "Hide in Full Screen"), ("clipboard", "Show Copied Text")):
+            self._add_switch(menu, title, self.store.data[key], lambda on, key=key: self.set_option(key, on))
+        colours = look.menu(menu)
+        colours.setTitle("Color of the Line")
+        for title, colour in _BAR_COLOURS:
+            self._add_switch(colours, title, colour == self.store.data["bar_color"].lower(), lambda _on, colour=colour: self.set_bar_colour(colour))
+        colours.addAction("Other…", self._choose_bar_colour)
+        menu.addMenu(colours)
+        self._add_switch(menu, "Start with Windows", native.startup_enabled(), self._set_startup)
+        menu.addSeparator()
+        menu.addAction("Open LocalSend", self._open_localsend)
+        menu.addAction("Choose LocalSend…", self._choose_localsend)
+        if self.convert is not None:
+            menu.addAction("Open Sandzh Convert", lambda: self.convert.converter.open_window([]))
+        menu.addAction("Show Program Folder", self._open_program_folder)
+        menu.addSeparator()
+        menu.addAction("Hide (Ctrl+Alt+D)", self.toggle_hidden)
+        menu.addAction("Quit", self.quit)
+        return menu
+
+    @staticmethod
+    def _add_switch(menu, title: str, is_on: bool, action) -> None:
+        entry = menu.addAction(title)
+        entry.setCheckable(True)
+        entry.setChecked(is_on)
+        entry.triggered.connect(action)
+
+    def _show_pin(self) -> None:
+        self.pin_button.show_symbol("pinned" if self.pinned else "pin", "Close automatically" if self.pinned else "Keep open")
+
+    def set_pinned(self, is_pinned: bool) -> None:
+        self.pinned = is_pinned
+        self.store.data["pinned"] = is_pinned
         self.save()
-        self.expand(value)
+        self._show_pin()
+        self.expand(is_pinned)
 
-    def set_screen(self, name):
+    def set_screen(self, name: str) -> None:
         self.screen_name = name
         self.store.data["screen"] = name
-        self.save(); self.reposition()
+        self.save()
+        self.reposition()
 
-    def set_offset(self, value):
-        self.store.data["offset"] = value
-        self.save(); self.reposition()
+    def set_offset(self, offset: int) -> None:
+        self.store.data["offset"] = offset
+        self.save()
+        self.reposition()
 
-    def set_option(self, key, value):
+    def set_option(self, key: str, value: bool) -> None:
         self.store.data[key] = value
         if key == "clipboard" and not value:
-            self.toast_until = 0
-            self.summary.setToolTip("Sandzh Island")
+            self.live.dismiss()
+            self.message.hide()
         self.save()
-        if key in ("edge_bar", "glass"):
+        if key == "glass":
             self.reposition()
-            self.apply_material()
+        else:
+            self._follow()
 
-    def toggle_startup(self, enabled):
-        try:
-            executable = sys.executable
-            source = None if getattr(sys, "frozen", False) else str(Path(__file__).resolve())
-            if source and Path(executable).name.lower() == "python.exe":
-                executable = str(Path(executable).with_name("pythonw.exe"))
-            native.set_startup(enabled, native.startup_command(executable, source))
-        except OSError:
-            self.notify("Startup settings could not be changed.")
-
-    def set_bar_color(self, value):
-        self.store.data["bar_color"] = QColor(value).name()
+    def set_bar_colour(self, colour: str) -> None:
+        self.store.data["bar_color"] = QColor(colour).name()
         self.save()
         self.update()
 
-    def choose_bar_color(self):
-        self.menu_open = True
-        color = QColorDialog.getColor(QColor(self.store.data["bar_color"]), self, "Edge bar color",
-                                      QColorDialog.ColorDialogOption.DontUseNativeDialog)
-        self.menu_open = False
-        if color.isValid():
-            self.set_bar_color(color.name())
+    def _choose_bar_colour(self) -> None:
+        with self.staying_open():
+            colour = QColorDialog.getColor(QColor(self.store.data["bar_color"]), None, "Color of the Line")
+        if colour.isValid():
+            self.set_bar_colour(colour.name())
 
-    def locate_localsend(self):
+    def _set_startup(self, is_on: bool) -> None:
+        program = sys.executable
+        source = None
+        if not getattr(sys, "frozen", False):
+            source = str(Path(__file__).resolve())
+            program = str(Path(program).with_name("pythonw.exe"))
+        try:
+            native.set_startup(is_on, native.startup_command(program, source))
+        except OSError:
+            self.notify("Windows did not allow the change", "warning")
+
+    def _choose_localsend(self) -> None:
         folder = str(Path(self.localsend).parent) if self.localsend else os.environ.get("PROGRAMFILES", "C:/Program Files")
-        path, _ = QFileDialog.getOpenFileName(self, "Choose localsend_app.exe", folder, "Applications (*.exe)")
+        with self.staying_open():
+            path, _ = QFileDialog.getOpenFileName(self, "Choose localsend_app.exe", folder, "Programs (*.exe)")
         if path:
             self.localsend = path
             self.store.data["localsend"] = path
             self.save()
-            self.localsend_label.setText("LocalSend connected")
-            self.update_files()
+            self.send.show_files()
 
-    def open_localsend(self):
-        if self.localsend:
-            try:
-                subprocess.Popen([self.localsend], cwd=str(Path(self.localsend).parent), shell=False,
-                                 creationflags=subprocess.CREATE_NO_WINDOW)
-            except OSError:
-                self.notify("LocalSend could not be opened. Choose its app location again.")
-        else:
-            self.locate_localsend()
+    def _open_localsend(self) -> None:
+        if not self.localsend:
+            self._choose_localsend()
+            return
+        try:
+            subprocess.Popen([self.localsend], cwd=str(Path(self.localsend).parent), creationflags=subprocess.CREATE_NO_WINDOW)
+        except OSError:
+            self.notify("LocalSend cannot be opened", "warning")
 
-    def quit(self):
-        self.refresh_timer.stop(); self.download_timer.stop()
-        self.sensor_timer.stop()
+    def _open_program_folder(self) -> None:
+        program = sys.executable if getattr(sys, "frozen", False) else __file__
+        self.open_path(Path(program).resolve().parent)
+
+    def quit(self) -> None:
+        for timer in (self.refresh_timer, self.download_timer, self.sensor_timer, self.leave_timer, self.hover_timer, self.event_timer, self.volume_timer):
+            timer.stop()
+        self.live.levels.listen(False)
+        if self.convert is not None:
+            self.convert.converter.stop()
         self.sensor_worker.stop()
-        self.media_process.kill(); self.media_process.waitForFinished(1500)
-        for identifier in self.registered_hotkeys:
+        self.media_process.kill()
+        self.media_process.waitForFinished(1500)
+        for identifier in self._registered:
             native.user32.UnregisterHotKey(None, identifier)
-        QApplication.instance().removeNativeEventFilter(self.hotkeys)
+        QApplication.instance().removeNativeEventFilter(self._hotkeys)
         self.audio.close()
         self.tray.hide()
+        self.shadow.close()
+        self.bubble_shadow.close()
         QApplication.quit()
 
 
-def main():
+def blend(first: QColor, second: QColor, share: float) -> QColor:
+    """`share` 0 gives the first color, 1 the second."""
+    values = []
+    for one, other in zip(first.getRgbF(), second.getRgbF()):
+        values.append(one + (other - one) * share)
+    return QColor.fromRgbF(*values)
+
+
+def app_icon() -> QIcon:
+    return QIcon(str(ROOT / "app.ico"))
+
+
+def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("Sandzh Island")
     app.setOrganizationName("Sandzh")
     app.setQuitOnLastWindowClosed(False)
-    check_output = Path(sys.argv[sys.argv.index("--self-check") + 1]).resolve() if "--self-check" in sys.argv else None
-    lock = QLockFile(str(Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.TempLocation)) / "SandIsland-session.lock"))
-    if check_output is None and not lock.tryLock(100):
-        QMessageBox.information(None, "Sandzh Island", "Sandzh Island is already running. Open it from the tray icon or press Ctrl+Alt+Space.")
+
+    folder = None
+    if "--self-check" in sys.argv:
+        folder = Path(sys.argv[sys.argv.index("--self-check") + 1]).resolve()
+        folder.mkdir(parents=True, exist_ok=True)
+
+    temp = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.TempLocation)
+    lock = QLockFile(str(Path(temp) / "SandIsland-session.lock"))
+    if folder is None and not lock.tryLock(100):
+        QMessageBox.information(None, "Sandzh Island", "Sandzh Island is already running. Press Ctrl+Alt+Space to open it.")
         return 0
-    data_dir = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "SandIsland"
-    data_dir.mkdir(parents=True, exist_ok=True)
-    logging.basicConfig(filename=str(data_dir / "error.log"), level=logging.ERROR)
-    def exception_hook(kind, value, tb):
-        logging.error("Application error", exc_info=(kind, value, tb))
-    sys.excepthook = exception_hook
-    if check_output:
-        check_output.mkdir(parents=True, exist_ok=True)
-    island = Island(Store(check_output / "check-settings.json") if check_output else None)
+
+    data_folder = folder or Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "SandIsland"
+    data_folder.mkdir(parents=True, exist_ok=True)
+    logging.basicConfig(filename=str(data_folder / "error.log"), level=logging.ERROR)
+    sys.excepthook = lambda kind, value, trace: logging.error("Error", exc_info=(kind, value, trace))
+
+    island = Island(Store(folder / "check-settings.json") if folder else None)
     island.show()
-    if check_output:
-        def capture_check():
-            idle_sensor_active = island.sensor_worker.active
-            island.pinned = True
-            island.expand(True)
-            def finish_check():
-                report = {"status": "passed", "font": QFontInfo(island.media_title.font()).family(),
-                          "heading_style": QFontInfo(island.media_title.font()).styleName(),
-                          "window": [island.width(), island.height()],
-                          "media_api": island.media.get("available", False),
-                          "volume": island.audio.read(), "localsend_detected": bool(island.localsend),
-                          "screens": len(QApplication.screens()), "frozen": bool(getattr(sys, "frozen", False)),
-                          "gpu": island.gpu_data, "glass": island.glass_applied,
-                          "idle_gpu_sampling": idle_sensor_active,
-                          "cpu_clock_mhz": getattr(island, "cpu_frequency", None)}
-                if report["font"] != interface_fonts()[1] or report["window"] != [456, PAGE_HEIGHTS[0]]:
-                    report["status"] = "failed"
-                def check_bounds():
-                    expected_native = (round(island.width() * island.devicePixelRatioF()),
-                                       round(island.height() * island.devicePixelRatioF()))
-                    actual_native = native.window_size(island.winId())
-                    if actual_native != expected_native:
-                        report["status"] = "failed"
-                        report.setdefault("native_mismatch", []).append([island.tabs.currentIndex(), actual_native, expected_native])
-                    controls = [island.tabs.tabBar()]
-                    if island.tabs.currentIndex() == 0:
-                        controls += [value for value, _ in island.metrics.values()]
-                    elif island.tabs.currentIndex() == 1:
-                        controls += [island.volume, *island.media_buttons]
-                    elif island.tabs.currentIndex() == 3:
-                        controls += [island.send_button, island.localsend_label]
-                    for control in controls:
-                        bounds = QRect(control.mapTo(island, control.rect().topLeft()), control.size())
-                        if not island.rect().contains(bounds):
-                            report["status"] = "failed"
-                            report.setdefault("clipped", []).append([island.tabs.currentIndex(), control.objectName(), list(bounds.getRect())])
-                check_bounds()
-                def snap(name):
-                    g = island.geometry()
-                    origin = island.screen_target().geometry().topLeft()
-                    island.screen_target().grabWindow(0, g.x() - origin.x(), g.y() - origin.y(), g.width(), g.height()).save(str(check_output / name))
-                snap("packaged-window.png")
-                def finish():
-                    (check_output / "packaged-check.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
-                    island.quit()
-                if "--capture-all" in sys.argv:
-                    captures = [(1, "media.png"), (2, "focus.png"), (3, "transfer.png"), (4, "tasks.png")]
-                    report["panel_sizes"] = [[island.width(), island.height()]]
-                    def next_capture():
-                        if not captures:
-                            island.expand(False)
-                            QTimer.singleShot(350, lambda: (snap("edge-bar.png"), finish()))
-                            return
-                        index, name = captures.pop(0)
-                        island.tabs.setCurrentIndex(index)
-                        def record():
-                            report["panel_sizes"].append([island.width(), island.height()])
-                            check_bounds()
-                            snap(name)
-                            next_capture()
-                        QTimer.singleShot(400, record)
-                    next_capture()
-                else:
-                    finish()
-            QTimer.singleShot(1000, finish_check)
-        idle_seconds = int(sys.argv[sys.argv.index("--idle-seconds") + 1]) if "--idle-seconds" in sys.argv else 6
-        QTimer.singleShot(max(6, min(60, idle_seconds)) * 1000, capture_check)
+    if folder:
+        import self_check
+        self_check.start(island, folder)
     result = app.exec()
     lock.unlock()
     return result

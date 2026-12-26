@@ -21,7 +21,7 @@ try {
     Compress-Archive -LiteralPath $taskPackage -DestinationPath (Join-Path $taskRelease "Sandzh-Island-$taskVersion-windows-x64-portable.zip") -Force
     & $IsccPath "/DAppVersion=$taskVersion" "/DPackageDir=$taskPackage" "/DReleaseDir=$taskRelease" 'installer.iss'
     if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed' }
-    $taskChecksums = Get-ChildItem -LiteralPath $taskRelease -File | Where-Object { $_.Extension -in '.exe', '.zip' } | Sort-Object Name | ForEach-Object {
+    $taskChecksums = Get-ChildItem -LiteralPath $taskRelease -File | Where-Object { $_.Name -in "Sandzh-Island-$taskVersion-windows-x64-setup.exe", "Sandzh-Island-$taskVersion-windows-x64-portable.zip" } | Sort-Object Name | ForEach-Object {
         $taskHash = Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256
         $taskHash.Hash.ToLowerInvariant() + '  ' + $_.Name
     }

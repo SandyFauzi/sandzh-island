@@ -68,6 +68,11 @@ def animations_enabled():
     return bool(enabled.value)
 
 
+def focus_key_down():
+    """Is Tab or an arrow key held down, the keys that move the focus?"""
+    return any(user32.GetKeyState(key) & 0x8000 for key in (0x09, 0x25, 0x26, 0x27, 0x28))
+
+
 def media_key(key):
     user32.keybd_event(key, 0, 0, 0)
     user32.keybd_event(key, 0, 2, 0)
@@ -113,6 +118,7 @@ def com_call(ptr, index, restype, argtypes, *args):
 class Volume:
     def __init__(self):
         self.ptr = None
+        self.meter = None
         ole = C.OleDLL("ole32")
         ole.CoInitialize(None)
         enum = C.c_void_p()
@@ -128,6 +134,11 @@ class Volume:
                           C.byref(GUID.parse("5cdf2c82-841e-4546-9722-0cf74078229a")), 23, None, C.byref(endpoint))
             if hr >= 0:
                 self.ptr = endpoint
+            meter = C.c_void_p()
+            hr = com_call(device, 3, C.c_long, [C.POINTER(GUID), W.DWORD, C.c_void_p, C.POINTER(C.c_void_p)],
+                          C.byref(GUID.parse("c02216f6-8c67-4b5b-9d00-d008e73e0064")), 23, None, C.byref(meter))
+            if hr >= 0:
+                self.meter = meter
         except (OSError, ValueError):
             pass
         finally:
@@ -146,14 +157,25 @@ class Volume:
             return None
         return round(level.value * 100), bool(mute.value)
 
+    def level(self):
+        """How loud Windows plays right now, 0 to 1."""
+        if not self.meter:
+            return 0.0
+        peak = C.c_float()
+        if com_call(self.meter, 3, C.c_long, [C.POINTER(C.c_float)], C.byref(peak)) < 0:
+            return 0.0
+        return max(0.0, min(1.0, peak.value))
+
     def set(self, value):
         if self.ptr:
             com_call(self.ptr, 7, C.c_long, [C.c_float, C.c_void_p], max(0, min(100, value)) / 100, None)
 
     def close(self):
-        if self.ptr:
-            com_call(self.ptr, 2, W.ULONG, [])
-            self.ptr = None
+        for pointer in (self.ptr, self.meter):
+            if pointer:
+                com_call(pointer, 2, W.ULONG, [])
+        self.ptr = None
+        self.meter = None
 
 
 def downloads_folder():
@@ -185,12 +207,40 @@ def glass_effect(hwnd, enabled):
         return False
 
 
-def round_window(hwnd, width, height, radius):
+def _set_region(hwnd, region):
+    user32.SetWindowRgn.argtypes = [W.HWND, W.HRGN, W.BOOL]
+    return bool(user32.SetWindowRgn(int(hwnd), region, True))
+
+
+def round_window(hwnd, shapes, ratio=1.0):
+    """Cuts the window to round shapes, each (x, y, width, height, radius).
+    Only the blur of Windows needs this."""
     gdi = C.WinDLL("gdi32")
     gdi.CreateRoundRectRgn.argtypes = [C.c_int] * 6
     gdi.CreateRoundRectRgn.restype = W.HRGN
-    user32.SetWindowRgn.argtypes = [W.HWND, W.HRGN, W.BOOL]
-    region = gdi.CreateRoundRectRgn(0, 0, width + 1, height + 1, radius * 2, radius * 2)
-    if not user32.SetWindowRgn(int(hwnd), region, False):
-        gdi.DeleteObject.argtypes = [W.HGDIOBJ]
-        gdi.DeleteObject(region)
+    gdi.CombineRgn.argtypes = [W.HRGN, W.HRGN, W.HRGN, C.c_int]
+    gdi.DeleteObject.argtypes = [W.HGDIOBJ]
+    whole = None
+    for x, y, width, height, radius in shapes:
+        corner = round(2 * radius * ratio)
+        part = gdi.CreateRoundRectRgn(round(x * ratio), round(y * ratio), round((x + width) * ratio) + 1,
+                                      round((y + height) * ratio) + 1, corner, corner)
+        if whole is None:
+            whole = part
+        else:
+            gdi.CombineRgn(whole, whole, part, 2)
+            gdi.DeleteObject(part)
+    if whole is not None and not _set_region(hwnd, whole):
+        gdi.DeleteObject(whole)
+
+
+def free_window(hwnd):
+    """Takes the cut away again."""
+    _set_region(hwnd, None)
+
+
+def place_below(hwnd, above):
+    """Puts one window right behind another, without moving or activating it."""
+    user32.SetWindowPos.argtypes = [W.HWND, W.HWND, C.c_int, C.c_int, C.c_int, C.c_int, W.UINT]
+    no_size_no_move_no_activate = 0x0001 | 0x0002 | 0x0010
+    user32.SetWindowPos(int(hwnd), int(above), 0, 0, 0, 0, no_size_no_move_no_activate)

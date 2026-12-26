@@ -8,7 +8,7 @@ runtime = [p for p in qt_bin.glob('*.dll')
            if p.name.lower().startswith(('msvcp140', 'vcruntime140', 'concrt140', 'vccorlib140'))]
 runtime_names = {p.name.lower() for p in runtime}
 a = Analysis([str(root / 'app.py')], pathex=[str(root)],
-             binaries=[], datas=[(str(root / 'MediaBridge.exe'), '.')],
+             binaries=[], datas=[(str(root / 'MediaBridge.exe'), '.'), (str(root / 'app.ico'), '.')],
              hiddenimports=[], hookspath=[], hooksconfig={}, runtime_hooks=[],
              excludes=[], noarchive=False, optimize=0)
 # Windows 10 resolves API-set contracts itself. Bundling copies found on PATH

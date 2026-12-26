@@ -10,7 +10,7 @@ import time
 
 DEFAULTS = {"screen": "", "pinned": False, "clipboard": False,
             "fullscreen_hide": True, "offset": 14, "tasks": [], "localsend": "",
-            "edge_bar": True, "glass": True, "bar_color": "#ffffff"}
+            "edge_bar": True, "activities": True, "glass": True, "bar_color": "#ffffff"}
 
 
 class Store:
@@ -47,6 +47,9 @@ class FocusTimer:
 
     def seconds(self):
         return max(0, math.ceil(self.deadline - self.clock())) if self.deadline is not None else self.remaining
+
+    def seconds_exactly(self):
+        return max(0.0, self.deadline - self.clock()) if self.deadline is not None else float(self.remaining)
 
     def start(self):
         if self.deadline is None:
